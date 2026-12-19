@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>My Voices</title>
+<meta name="theme-color" content="#12262b">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="My Voices">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>My Voices</h1>
+  <button id="openSettings" class="ghost" aria-label="Settings">Settings</button>
+</header>
+
+<main>
+  <!-- Setup: shown until an API key is saved -->
+  <section id="setup" class="card" hidden>
+    <h2>Connect ElevenLabs</h2>
+    <p>Paste your ElevenLabs API key. It is stored only on this phone and sent only to ElevenLabs.</p>
+    <ol class="steps">
+      <li>Sign in at <a href="https://elevenlabs.io/app/settings/api-keys" target="_blank" rel="noopener">elevenlabs.io → API keys</a></li>
+      <li>Create a key and copy it</li>
+      <li>Paste it below</li>
+    </ol>
+    <form id="keyForm">
+      <label for="apiKey">API key</label>
+      <input id="apiKey" type="password" autocomplete="off" placeholder="sk_..." required>
+      <button type="submit" class="primary">Save key</button>
+      <p id="keyMsg" class="msg"></p>
+    </form>
+  </section>
+
+  <div id="app" hidden>
+    <!-- Speak -->
+    <section class="card speak">
+      <h2>Make it talk</h2>
+      <label for="voiceSel">Voice</label>
+      <select id="voiceSel"></select>
+
+      <label for="langSel">Language</label>
+      <select id="langSel"></select>
+
+      <label for="text">What should it say?</label>
+      <textarea id="text" rows="4" maxlength="2500" placeholder="Type anything, in the language you picked…"></textarea>
+      <div class="row between"><span id="count" class="small">0 / 2500</span></div>
+
+      <button id="speakBtn" class="primary big">Speak</button>
+      <p id="speakMsg" class="msg"></p>
+      <audio id="player" controls hidden></audio>
+    </section>
+
+    <!-- New voice -->
+    <section class="card">
+      <h2>Add a voice</h2>
+      <p class="small">Record 30–60 seconds of clear talking in a quiet room. Only record yourself, or someone who has agreed to have their voice cloned.</p>
+      <label for="voiceName">Name</label>
+      <input id="voiceName" type="text" maxlength="60" placeholder="e.g. Me, Grandpa (with permission)">
+
+      <div class="recorder">
+        <button id="recBtn" class="rec" aria-label="Start recording"><span></span></button>
+        <div>
+          <div id="recTime" class="time">0:00</div>
+          <div id="recHint" class="small">Tap to record</div>
+        </div>
+      </div>
+      <div class="meter"><div id="level"></div></div>
+      <audio id="sample" controls hidden></audio>
+
+      <p class="small">Or pick an audio file: <input id="fileIn" type="file" accept="audio/*"></p>
+
+      <label class="check"><input id="consent" type="checkbox"> This is my voice, or I have permission to clone it</label>
+      <button id="cloneBtn" class="primary" disabled>Create voice</button>
+      <p id="cloneMsg" class="msg"></p>
+    </section>
+
+    <!-- Saved voices -->
+    <section class="card">
+      <h2>Saved voices</h2>
+      <ul id="voiceList" class="list"></ul>
+    </section>
+
+    <!-- History -->
+    <section class="card">
+      <h2>Recent clips</h2>
+      <ul id="history" class="list"></ul>
+    </section>
+  </div>
+</main>
+
+<!-- Settings dialog -->
+<dialog id="settings">
+  <h2>Settings</h2>
+  <p class="small">Your API key is saved on this device only.</p>
+  <button id="changeKey" class="ghost">Change API key</button>
+  <button id="forget" class="danger">Remove key from this phone</button>
+  <label class="check"><input id="showPremade" type="checkbox"> Also show ElevenLabs' ready-made voices</label>
+  <form method="dialog"><button class="primary">Done</button></form>
+</dialog>
+
+<script src="app.js"></script>
+</body>
+</html>
