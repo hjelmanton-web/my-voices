@@ -13,3 +13,14 @@ Kopiera bara din egen röst, eller en röst du har fått lov att kopiera.
 `gradio-client.js` är webbläsarversionen av [@gradio/client](https://www.npmjs.com/package/@gradio/client) 2.9.0 (Apache-2.0, se `gradio-client.LICENSE`).
 
 **Installera:** öppna länken i Chrome på Android → ⋮ → *Installera app*. På iPhone: Safari → Dela → *Lägg till på hemskärmen*.
+
+---
+
+# Vinnarchans (`/chans/`)
+
+Räknar ut vinnarchansen i spel. Fota tärningarna (appen räknar prickarna) eller tryck in korten.
+- **Tärningar (Yatzy):** chans att få Yatzy, fyrtal, kåk, triss, stegar och två par, och vilka tärningar du ska spara.
+- **Poker (Texas Hold'em):** chans att vinna mot 1–8 motståndare (simulering), och vilken hand du troligen får.
+- **Blackjack:** bästa drag (stanna, ta kort, dubbla) med vinstchans för varje.
+
+Allt räknas i mobilen, inget skickas någonstans.

@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Vinnarchans</title>
+<meta name="theme-color" content="#0f3d2e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Vinnarchans">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;600;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Vinnarchans</h1>
+  <nav class="tabs" role="tablist">
+    <button role="tab" data-tab="yatzy">Tärningar</button>
+    <button role="tab" data-tab="poker">Poker</button>
+    <button role="tab" data-tab="bj">Blackjack</button>
+  </nav>
+</header>
+
+<main>
+  <!-- YATZY / DICE -->
+  <section id="yatzy" class="panel">
+    <div class="card">
+      <h2>Fota tärningarna</h2>
+      <label class="cam">
+        <input id="diceCam" type="file" accept="image/*" capture="environment">
+        <span>📷 Ta bild</span>
+      </label>
+      <p class="small">Lägg tärningarna på en slät yta, fota rakt ovanifrån. Appen räknar prickarna. Rätta genom att trycka på en tärning.</p>
+      <canvas id="diceCanvas" hidden></canvas>
+      <p id="diceMsg" class="msg" role="status"></p>
+
+      <div id="dice" class="dice"></div>
+      <div class="row">
+        <button id="addDie" class="ghost">+ Tärning</button>
+        <button id="rmDie" class="ghost">− Tärning</button>
+        <button id="randDice" class="ghost">Slumpa</button>
+      </div>
+
+      <label for="rollsLeft">Kast kvar</label>
+      <div class="seg" id="rollsLeft">
+        <button data-v="0">0</button><button data-v="1">1</button><button data-v="2">2</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Chans att få…</h2>
+      <ul id="yatzyOut" class="odds"></ul>
+      <p class="small">Räknat med smartast möjliga sparande för varje mål. "Spara" visar vilka tärningar du ska behålla nu.</p>
+    </div>
+  </section>
+
+  <!-- POKER -->
+  <section id="poker" class="panel" hidden>
+    <div class="card">
+      <h2>Dina kort</h2>
+      <div class="slots" id="pHand"></div>
+      <h2>Bordet</h2>
+      <div class="slots" id="pBoard"></div>
+      <label for="opp">Motståndare: <b id="oppN">2</b></label>
+      <input id="opp" type="range" min="1" max="8" value="2">
+      <button id="pClear" class="ghost wide">Rensa korten</button>
+    </div>
+    <div class="card big-out">
+      <div class="pct" id="pWin">–</div>
+      <div class="small" id="pSub">Välj dina två kort.</div>
+      <ul id="pHands" class="bars"></ul>
+    </div>
+  </section>
+
+  <!-- BLACKJACK -->
+  <section id="bj" class="panel" hidden>
+    <div class="card">
+      <h2>Dina kort</h2>
+      <div class="slots" id="bHand"></div>
+      <h2>Dealerns synliga kort</h2>
+      <div class="slots" id="bDealer"></div>
+      <button id="bClear" class="ghost wide">Rensa korten</button>
+    </div>
+    <div class="card big-out">
+      <div class="advice" id="bAdvice">–</div>
+      <div class="small" id="bSub">Välj dina kort och dealerns kort.</div>
+      <ul id="bOut" class="bars"></ul>
+      <p class="small">Räknat med många kortlekar, dealern stannar på mjuk 17 och har kollat att den inte har blackjack.</p>
+    </div>
+  </section>
+</main>
+
+<!-- Card picker -->
+<dialog id="picker">
+  <h2 id="pickTitle">Välj kort</h2>
+  <div id="ranks" class="ranks"></div>
+  <div id="suits" class="suits"></div>
+  <div class="row">
+    <button id="pickRemove" class="ghost">Ta bort kortet</button>
+    <button id="pickClose" class="ghost">Stäng</button>
+  </div>
+</dialog>
+
+<script src="odds.js"></script>
+<script src="dice.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
