@@ -154,6 +154,31 @@ $('diceCam').addEventListener('change', async e => {
   } finally { e.target.value = ''; }
 });
 
+
+// ---------- Card photos (beta) ----------
+const LIMIT = { pHand: 2, pBoard: 5, bHand: 8, bDealer: 1 };
+const cardName = c => RANKS[c >> 2] + SUITS[c & 3];
+document.querySelectorAll('input[data-list]').forEach(inp => inp.addEventListener('change', async e => {
+  const f = e.target.files[0], list = e.target.dataset.list; if (!f) return;
+  const msg = e.target.closest('.card').querySelector('.camMsg');
+  const say = (t, k = '') => { msg.textContent = t; msg.className = 'msg camMsg ' + k; };
+  try {
+    const bmp = await createImageBitmap(f, { imageOrientation: 'from-image' });
+    const found = await CardReader.read(bmp, t => say(t));
+    const taken = new Set(list.startsWith('p') ? [...st.pHand, ...st.pBoard].filter((c, i) => c != null) : []);
+    // in poker the same card cannot be in two places: ignore cards already used in the other row
+    const other = list === 'pHand' ? st.pBoard : list === 'pBoard' ? st.pHand : [];
+    const cards = found.map(x => x.card).filter(c => !other.includes(c)).slice(0, LIMIT[list]);
+    if (!cards.length) return say('Hittade inga kort. Fota närmare så att hörnen med siffra och symbol syns tydligt, eller tryck in korten.', 'err');
+    if (list === 'bHand') { st.bHand = cards.slice(); if (cards.length < 2) st.bHand.push(null); }
+    else { st[list] = st[list].map((_, i) => cards[i] ?? null); }
+    renderAll();
+    say(`Hittade: ${cards.map(cardName).join(', ')}. Kolla att det stämmer – tryck på ett kort för att rätta.`, 'ok');
+  } catch {
+    say('Kortigenkänningen kunde inte starta. Kolla internet och försök igen, eller tryck in korten.', 'err');
+  } finally { e.target.value = ''; }
+}));
+
 function renderAll() { save(); renderDice(); renderPoker(); renderBj(); }
 renderAll();
 }

@@ -62,8 +62,11 @@
     <div class="card">
       <h2>Dina kort</h2>
       <div class="slots" id="pHand"></div>
+      <label class="cam small-cam"><input type="file" accept="image/*" capture="environment" data-list="pHand"><span>📷 Fota dina kort (beta)</span></label>
       <h2>Bordet</h2>
       <div class="slots" id="pBoard"></div>
+      <label class="cam small-cam"><input type="file" accept="image/*" capture="environment" data-list="pBoard"><span>📷 Fota bordet (beta)</span></label>
+      <p class="msg camMsg" role="status"></p>
       <label for="opp">Motståndare: <b id="oppN">2</b></label>
       <input id="opp" type="range" min="1" max="8" value="2">
       <button id="pClear" class="ghost wide">Rensa korten</button>
@@ -80,8 +83,11 @@
     <div class="card">
       <h2>Dina kort</h2>
       <div class="slots" id="bHand"></div>
+      <label class="cam small-cam"><input type="file" accept="image/*" capture="environment" data-list="bHand"><span>📷 Fota dina kort (beta)</span></label>
       <h2>Dealerns synliga kort</h2>
       <div class="slots" id="bDealer"></div>
+      <label class="cam small-cam"><input type="file" accept="image/*" capture="environment" data-list="bDealer"><span>📷 Fota dealerns kort (beta)</span></label>
+      <p class="msg camMsg" role="status"></p>
       <button id="bClear" class="ghost wide">Rensa korten</button>
     </div>
     <div class="card big-out">
@@ -106,6 +112,7 @@
 
 <script src="odds.js"></script>
 <script src="dice.js"></script>
+<script src="cards.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
