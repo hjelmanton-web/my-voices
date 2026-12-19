@@ -3,112 +3,116 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>My Voices</title>
-<meta name="theme-color" content="#12262b">
+<title>Vinnarchans</title>
+<meta name="theme-color" content="#0f3d2e">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="My Voices">
+<meta name="apple-mobile-web-app-title" content="Vinnarchans">
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;600;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header>
-  <h1>My Voices</h1>
-  <button id="openSettings" class="ghost">Inställningar</button>
+  <h1>Vinnarchans</h1>
+  <nav class="tabs" role="tablist">
+    <button role="tab" data-tab="yatzy">Tärningar</button>
+    <button role="tab" data-tab="poker">Poker</button>
+    <button role="tab" data-tab="bj">Blackjack</button>
+  </nav>
 </header>
 
 <main>
-  <p id="modeNote" class="note"></p>
+  <!-- YATZY / DICE -->
+  <section id="yatzy" class="panel">
+    <div class="card">
+      <h2>Fota tärningarna</h2>
+      <label class="cam">
+        <input id="diceCam" type="file" accept="image/*" capture="environment">
+        <span>📷 Ta bild</span>
+      </label>
+      <p class="small">Lägg tärningarna på en slät yta, fota rakt ovanifrån. Appen räknar prickarna. Rätta genom att trycka på en tärning.</p>
+      <canvas id="diceCanvas" hidden></canvas>
+      <p id="diceMsg" class="msg" role="status"></p>
 
-  <!-- Speak -->
-  <section class="card speak">
-    <h2>Få den att prata</h2>
-    <label for="voiceSel">Röst</label>
-    <select id="voiceSel"></select>
+      <div id="dice" class="dice"></div>
+      <div class="row">
+        <button id="addDie" class="ghost">+ Tärning</button>
+        <button id="rmDie" class="ghost">− Tärning</button>
+        <button id="randDice" class="ghost">Slumpa</button>
+      </div>
 
-    <label for="langSel">Språk</label>
-    <select id="langSel"></select>
-
-    <label for="text">Vad ska den säga?</label>
-    <textarea id="text" rows="4" maxlength="2000" placeholder="Skriv vad som helst, på språket du valt…"></textarea>
-    <div class="row between"><span id="count" class="small">0 / 2000</span></div>
-
-    <button id="speakBtn" class="primary big">Säg det</button>
-    <p id="speakMsg" class="msg" role="status"></p>
-    <audio id="player" controls hidden></audio>
-  </section>
-
-  <!-- New voice -->
-  <section class="card">
-    <h2>Lägg till en röst</h2>
-    <p class="small" id="recTip"></p>
-    <label for="voiceName">Namn</label>
-    <input id="voiceName" type="text" maxlength="60" placeholder="t.ex. Jag, Morfar (med lov)">
-
-    <div class="recorder">
-      <button id="recBtn" class="rec" aria-label="Börja spela in"><span></span></button>
-      <div>
-        <div id="recTime" class="time">0:00</div>
-        <div id="recHint" class="small">Tryck för att spela in</div>
+      <label for="rollsLeft">Kast kvar</label>
+      <div class="seg" id="rollsLeft">
+        <button data-v="0">0</button><button data-v="1">1</button><button data-v="2">2</button>
       </div>
     </div>
-    <div class="meter"><div id="level"></div></div>
-    <audio id="sample" controls hidden></audio>
 
-    <p class="small">Eller välj en ljudfil: <input id="fileIn" type="file" accept="audio/*"></p>
-
-    <label class="check"><input id="consent" type="checkbox"> Det här är min röst, eller så har jag fått lov att kopiera den</label>
-    <button id="cloneBtn" class="primary" disabled>Spara röst</button>
-    <p id="cloneMsg" class="msg" role="status"></p>
+    <div class="card">
+      <h2>Chans att få…</h2>
+      <ul id="yatzyOut" class="odds"></ul>
+      <p class="small">Räknat med smartast möjliga sparande för varje mål. "Spara" visar vilka tärningar du ska behålla nu.</p>
+    </div>
   </section>
 
-  <!-- Saved voices -->
-  <section class="card">
-    <h2>Sparade röster</h2>
-    <ul id="voiceList" class="list"></ul>
+  <!-- POKER -->
+  <section id="poker" class="panel" hidden>
+    <div class="card">
+      <h2>Dina kort</h2>
+      <div class="slots" id="pHand"></div>
+      <label class="cam small-cam"><input type="file" accept="image/*" capture="environment" data-list="pHand"><span>📷 Fota dina kort (beta)</span></label>
+      <h2>Bordet</h2>
+      <div class="slots" id="pBoard"></div>
+      <label class="cam small-cam"><input type="file" accept="image/*" capture="environment" data-list="pBoard"><span>📷 Fota bordet (beta)</span></label>
+      <p class="msg camMsg" role="status"></p>
+      <label for="opp">Motståndare: <b id="oppN">2</b></label>
+      <input id="opp" type="range" min="1" max="8" value="2">
+      <button id="pClear" class="ghost wide">Rensa korten</button>
+    </div>
+    <div class="card big-out">
+      <div class="pct" id="pWin">–</div>
+      <div class="small" id="pSub">Välj dina två kort.</div>
+      <ul id="pHands" class="bars"></ul>
+    </div>
   </section>
 
-  <!-- History -->
-  <section class="card">
-    <h2>Senaste klipp</h2>
-    <ul id="history" class="list"></ul>
+  <!-- BLACKJACK -->
+  <section id="bj" class="panel" hidden>
+    <div class="card">
+      <h2>Dina kort</h2>
+      <div class="slots" id="bHand"></div>
+      <label class="cam small-cam"><input type="file" accept="image/*" capture="environment" data-list="bHand"><span>📷 Fota dina kort (beta)</span></label>
+      <h2>Dealerns synliga kort</h2>
+      <div class="slots" id="bDealer"></div>
+      <label class="cam small-cam"><input type="file" accept="image/*" capture="environment" data-list="bDealer"><span>📷 Fota dealerns kort (beta)</span></label>
+      <p class="msg camMsg" role="status"></p>
+      <button id="bClear" class="ghost wide">Rensa korten</button>
+    </div>
+    <div class="card big-out">
+      <div class="advice" id="bAdvice">–</div>
+      <div class="small" id="bSub">Välj dina kort och dealerns kort.</div>
+      <ul id="bOut" class="bars"></ul>
+      <p class="small">Räknat med många kortlekar, dealern stannar på mjuk 17 och har kollat att den inte har blackjack.</p>
+    </div>
   </section>
 </main>
 
-<!-- Settings dialog -->
-<dialog id="settings">
-  <h2>Inställningar</h2>
-
-  <fieldset>
-    <legend>Röstmotor</legend>
-    <label class="check"><input type="radio" name="engine" value="free"> <span><b>Gratis</b> (Chatterbox via Hugging Face). Rösterna sparas på din mobil.</span></label>
-    <label class="check"><input type="radio" name="engine" value="eleven"> <span><b>ElevenLabs</b>. Bäst kvalitet, kloning kräver betald plan.</span></label>
-  </fieldset>
-
-  <div id="freeSet">
-    <label for="hfToken">Hugging Face-token (valfri, gratis)</label>
-    <input id="hfToken" type="password" autocomplete="off" placeholder="hf_...">
-    <p class="small">Utan token delar du en liten gratiskvot med andra. Med ett gratis konto på <a href="https://huggingface.co/join" target="_blank" rel="noopener">huggingface.co</a> får du mer: gå till <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener">Settings → Access Tokens</a>, skapa en token av typen <b>Read</b> och klistra in den här.</p>
+<!-- Card picker -->
+<dialog id="picker">
+  <h2 id="pickTitle">Välj kort</h2>
+  <div id="ranks" class="ranks"></div>
+  <div id="suits" class="suits"></div>
+  <div class="row">
+    <button id="pickRemove" class="ghost">Ta bort kortet</button>
+    <button id="pickClose" class="ghost">Stäng</button>
   </div>
-
-  <div id="elevenSet">
-    <label for="apiKey">ElevenLabs API-nyckel</label>
-    <input id="apiKey" type="password" autocomplete="off" placeholder="sk_...">
-    <p class="small">Skapa en nyckel på <a href="https://elevenlabs.io/app/settings/api-keys" target="_blank" rel="noopener">elevenlabs.io → API keys</a>.</p>
-    <label class="check"><input id="showPremade" type="checkbox"> Visa även ElevenLabs färdiga röster (gratis)</label>
-  </div>
-
-  <p class="small">Nycklar sparas bara på den här mobilen och skickas bara till respektive tjänst.</p>
-  <p id="setMsg" class="msg" role="status"></p>
-  <button id="saveSettings" class="primary">Spara</button>
-  <button id="forget" class="danger">Ta bort nycklar från mobilen</button>
-  <button id="closeSettings" class="ghost close">Stäng</button>
 </dialog>
 
-<script type="module" src="app.js"></script>
+<script src="odds.js"></script>
+<script src="dice.js"></script>
+<script src="cards.js"></script>
+<script src="app.js"></script>
 </body>
 </html>

@@ -1,419 +1,184 @@
-// My Voices — spela in en röst och låt den säga vad du vill, på många språk.
-// Två röstmotorer:
-//   free   – Chatterbox Multilingual (öppen källkod) via Resemble AI:s gratis Hugging Face-sida.
-//            Rösterna (inspelningarna) sparas i mobilens webbläsare (IndexedDB).
-//   eleven – ElevenLabs API (kloning kräver betald plan). Rösterna sparas på ElevenLabs-kontot.
-// Nycklar sparas bara i localStorage och skickas bara till respektive tjänst.
-
+// Vinnarchans — UI. Odds come from odds.js, dice reading from dice.js.
+{
 const $ = id => document.getElementById(id);
 const store = {
-  get: k => { try { return localStorage.getItem(k); } catch { return null; } },
-  set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
-  del: k => { try { localStorage.removeItem(k); } catch {} },
+  get: (k, d) => { try { const v = localStorage.getItem('chans:' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set: (k, v) => { try { localStorage.setItem('chans:' + k, JSON.stringify(v)); } catch {} },
 };
-const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const say = (el, text, kind = '') => { el.textContent = text; el.className = 'msg ' + kind; };
+const pct = (p, dec = 0) => (p * 100).toFixed(p > 0 && p < 0.01 ? 1 : dec).replace('.', ',') + ' %';
 
-const SPACE = 'ResembleAI/Chatterbox-Multilingual-TTS';
-const XI = 'https://api.elevenlabs.io/v1';
+// ---------- Tabs ----------
+function showTab(t) {
+  document.querySelectorAll('[role=tab]').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === t));
+  document.querySelectorAll('.panel').forEach(p => p.hidden = p.id !== t);
+  store.set('tab', t);
+}
+document.querySelectorAll('[role=tab]').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
+showTab(store.get('tab', 'yatzy'));
 
-const NAMES = {
-  sv:'Svenska', en:'Engelska', no:'Norska', da:'Danska', fi:'Finska', de:'Tyska', fr:'Franska', es:'Spanska',
-  it:'Italienska', pt:'Portugisiska', nl:'Nederländska', pl:'Polska', ru:'Ryska', tr:'Turkiska', el:'Grekiska',
-  ar:'Arabiska', he:'Hebreiska', hi:'Hindi', ja:'Japanska', ko:'Koreanska', zh:'Kinesiska', ms:'Malajiska',
-  sw:'Swahili', cs:'Tjeckiska', sk:'Slovakiska', hu:'Ungerska', ro:'Rumänska', bg:'Bulgariska', hr:'Kroatiska',
-  uk:'Ukrainska', ta:'Tamil', id:'Indonesiska', fil:'Filippinska', vi:'Vietnamesiska',
-};
-const LANGS = {
-  free: ['sv','en','no','da','fi','de','fr','es','it','pt','nl','pl','ru','tr','el','ar','he','hi','ja','ko','zh','ms','sw'],
-  eleven: ['', 'sv','en','no','da','fi','de','fr','es','it','pt','nl','pl','ru','tr','el','ar','hi','ja','ko','zh','ms',
-           'cs','sk','hu','ro','bg','hr','uk','ta','id','fil','vi'],
-};
-const langName = c => c ? NAMES[c] : 'Känn igen från texten';
+// ---------- Cards ----------
+const RANKS = ['2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K', 'A'];
+const SUITS = ['♠', '♥', '♦', '♣'];
+const isRed = c => (c & 3) === 1 || (c & 3) === 2;
+const cardHtml = c => c == null
+  ? '<button class="pc empty" aria-label="Välj kort">+</button>'
+  : `<button class="pc ${isRed(c) ? 'red' : ''}" aria-label="${RANKS[c >> 2]} ${SUITS[c & 3]}">${RANKS[c >> 2]}<span class="s">${SUITS[c & 3]}</span></button>`;
 
-let engine = store.get('engine') || 'free';
-let voices = [];   // [{id, name, mine, blob?}]
+const st = store.get('state', null) || { pHand: [null, null], pBoard: [null, null, null, null, null], opp: 2, bHand: [null, null], bDealer: [null], dice: [1, 2, 3, 4, 6], rolls: 2 };
+const save = () => store.set('state', st);
 
-// ---------- IndexedDB: clips + local voices ----------
-const dbP = new Promise(res => {
-  try {
-    const r = indexedDB.open('myvoices', 2);
-    r.onupgradeneeded = () => {
-      const db = r.result;
-      if (!db.objectStoreNames.contains('clips')) db.createObjectStore('clips', { keyPath: 'time' });
-      if (!db.objectStoreNames.contains('voices')) db.createObjectStore('voices', { keyPath: 'id' });
-    };
-    r.onsuccess = () => res(r.result);
-    r.onerror = () => res(null);
-  } catch { res(null); }
-});
-async function tx(name, mode, fn) {
-  const db = await dbP; if (!db) return null;
-  return new Promise(res => {
-    const t = db.transaction(name, mode), r = fn(t.objectStore(name));
-    t.oncomplete = () => res(r?.result); t.onerror = () => res(null);
+// Picker
+let pick = null, pickRank = null;
+const usedCards = () => new Set([...st.pHand, ...st.pBoard].filter(c => c != null));
+$('ranks').innerHTML = RANKS.map((r, i) => `<button data-r="${i}">${r}</button>`).join('');
+$('suits').innerHTML = SUITS.map((s, i) => `<button data-s="${i}" class="${i === 1 || i === 2 ? 'red' : ''}" aria-label="${['Spader','Hjärter','Ruter','Klöver'][i]}">${s}</button>`).join('');
+function openPicker(list, idx, title) {
+  pick = { list, idx }; pickRank = null;
+  $('pickTitle').textContent = title;
+  updPicker(); $('picker').showModal();
+}
+function updPicker() {
+  const used = pick && (pick.list === 'pHand' || pick.list === 'pBoard') ? usedCards() : new Set();
+  document.querySelectorAll('#ranks button').forEach(b => b.setAttribute('aria-pressed', +b.dataset.r === pickRank));
+  document.querySelectorAll('#suits button').forEach(b => {
+    b.disabled = pickRank == null || used.has(pickRank * 4 + +b.dataset.s);
   });
 }
-
-// ---------- WAV helpers ----------
-function encodeWav(samples, rate) {
-  const out = new DataView(new ArrayBuffer(44 + samples.length * 2));
-  const w = (o, s) => [...s].forEach((c, i) => out.setUint8(o + i, c.charCodeAt(0)));
-  w(0, 'RIFF'); out.setUint32(4, 36 + samples.length * 2, true); w(8, 'WAVE'); w(12, 'fmt ');
-  out.setUint32(16, 16, true); out.setUint16(20, 1, true); out.setUint16(22, 1, true);
-  out.setUint32(24, rate, true); out.setUint32(28, rate * 2, true); out.setUint16(32, 2, true); out.setUint16(34, 16, true);
-  w(36, 'data'); out.setUint32(40, samples.length * 2, true);
-  for (let i = 0; i < samples.length; i++) out.setInt16(44 + i * 2, Math.max(-1, Math.min(1, samples[i])) * 0x7fff, true);
-  return new Blob([out], { type: 'audio/wav' });
-}
-async function decode(blob) {
-  const ctx = new (window.AudioContext || window.webkitAudioContext)();
-  try { return await ctx.decodeAudioData(await blob.arrayBuffer()); } finally { ctx.close(); }
-}
-// Mono, fixed rate, optionally capped length.
-async function resample(buf, rate, maxSec = Infinity) {
-  const len = Math.ceil(Math.min(buf.duration, maxSec) * rate);
-  const off = new OfflineAudioContext(1, len, rate);
-  const src = off.createBufferSource(); src.buffer = buf; src.connect(off.destination); src.start();
-  return (await off.startRendering()).getChannelData(0);
-}
-async function toWav(blob, maxSec) {
-  const buf = await decode(blob);
-  return { wav: encodeWav(await resample(buf, 24000, maxSec), 24000), seconds: buf.duration };
-}
-async function joinWavs(blobs) {
-  const rate = 24000, gap = new Float32Array(rate * 0.15), parts = [];
-  for (const [i, b] of blobs.entries()) { if (i) parts.push(gap); parts.push(await resample(await decode(b), rate)); }
-  const all = new Float32Array(parts.reduce((n, p) => n + p.length, 0));
-  let o = 0; for (const p of parts) { all.set(p, o); o += p.length; }
-  return encodeWav(all, rate);
-}
-
-// Split text into pieces of at most `max` characters, at sentence ends where possible.
-function chunk(text, max = 280) {
-  const out = []; let cur = '';
-  const push = s => { if (s.trim()) out.push(s.trim()); };
-  for (const sent of text.replace(/\s+/g, ' ').split(/(?<=[.!?…。！？])\s+/)) {
-    if ((cur + ' ' + sent).trim().length <= max) { cur = (cur + ' ' + sent).trim(); continue; }
-    push(cur); cur = '';
-    if (sent.length <= max) { cur = sent; continue; }
-    for (const word of sent.split(' ')) {
-      if ((cur + ' ' + word).trim().length > max) { push(cur); cur = word.slice(0, max); }
-      else cur = (cur + ' ' + word).trim();
-    }
-  }
-  push(cur);
-  return out;
-}
-
-// ---------- Engine: free (Chatterbox on Hugging Face) ----------
-let hf = null, hfToken = null;
-async function hfClient() {
-  const tok = store.get('hfToken') || undefined;
-  if (hf && hfToken === tok) return hf;
-  const { Client } = await import('./gradio-client.js');
-  hf = await Client.connect(SPACE, tok ? { hf_token: tok } : {});
-  hfToken = tok;
-  return hf;
-}
-function freeError(err) {
-  const m = String(err?.message || err?.title || err || '');
-  if (/zerogpu|quota/i.test(m)) return store.get('hfToken')
-    ? 'Dagens gratiskvot hos Hugging Face är slut. Försök igen senare eller i morgon.'
-    : 'Gratiskvoten är slut just nu. Lägg in en gratis Hugging Face-token i Inställningar så får du mer, eller försök igen senare.';
-  if (/sleep|paused|building|not.*running|could not resolve|failed to fetch|network/i.test(m))
-    return 'Kunde inte nå gratistjänsten just nu. Kolla internet och försök igen om en stund.';
-  if (/token|unauthor|401/i.test(m)) return 'Hugging Face godkände inte din token. Kolla den i Inställningar.';
-  return m || 'Något gick fel hos gratistjänsten. Försök igen.';
-}
-async function speakFree(voice, text, lang, progress) {
-  const { handle_file } = await import('./gradio-client.js');
-  const app = await hfClient();
-  const pieces = chunk(text), out = [];
-  for (const [i, piece] of pieces.entries()) {
-    progress(pieces.length > 1 ? `Gör ljud… del ${i + 1} av ${pieces.length}` : 'Gör ljud… (kan ta en halv minut)');
-    const r = await app.predict('/generate_tts_audio', {
-      text_input: piece, language_id: lang, audio_prompt_path_input: handle_file(voice.blob),
-      exaggeration_input: 0.5, temperature_input: 0.8, seed_num_input: 0, cfgw_input: 0.5,
-    });
-    const file = r.data?.[0];
-    if (!file?.url) throw new Error('Inget ljud kom tillbaka.');
-    const res = await fetch(file.url);
-    if (!res.ok) throw new Error('Kunde inte hämta ljudet.');
-    out.push(await res.blob());
-  }
-  return out.length === 1 ? out[0] : joinWavs(out);
-}
-
-// ---------- Engine: ElevenLabs ----------
-async function xi(path, opts = {}, key = store.get('xiKey')) {
-  if (!key) throw new Error('Lägg in din ElevenLabs-nyckel i Inställningar.');
-  const res = await fetch(XI + path, { ...opts, headers: { 'xi-api-key': key, ...(opts.headers || {}) } });
-  if (!res.ok) {
-    let d = '';
-    try { const j = await res.json(); d = j.detail?.message || j.detail?.status || (typeof j.detail === 'string' ? j.detail : ''); } catch {}
-    if (res.status === 401) d = 'ElevenLabs godkände inte nyckeln.';
-    if (/instant_voice_cloning|subscription|plan/i.test(d)) d = 'Kloning hos ElevenLabs kräver betald plan. Byt till Gratis-motorn i Inställningar.';
-    throw new Error(d || `ElevenLabs-fel ${res.status}`);
-  }
-  return res;
-}
-
-// ---------- Voices ----------
-async function loadVoices() {
-  if (engine === 'free') {
-    voices = ((await tx('voices', 'readonly', s => s.getAll())) || [])
-      .sort((a, b) => a.time - b.time).map(v => ({ ...v, mine: true }));
-  } else {
-    voices = [];
-    if (store.get('xiKey')) {
-      try {
-        const j = await (await xi('/voices')).json();
-        voices = (j.voices || []).map(v => ({ id: v.voice_id, name: v.name, mine: ['cloned','generated','professional'].includes(v.category) }));
-      } catch (err) { say($('speakMsg'), err.message, 'err'); }
-    }
-  }
-  renderVoices();
-}
-
-function renderVoices() {
-  const mine = voices.filter(v => v.mine);
-  const list = engine === 'eleven' && $('showPremade').checked ? voices : mine;
-  const last = store.get('voice:' + engine);
-  $('voiceSel').innerHTML = list.length
-    ? list.map(v => `<option value="${esc(v.id)}">${esc(v.name)}${v.mine ? '' : ' (färdig röst)'}</option>`).join('')
-    : '<option value="">Inga röster än – lägg till en nedan</option>';
-  if (list.some(v => v.id === last)) $('voiceSel').value = last;
-  $('voiceList').innerHTML = mine.length
-    ? mine.map(v => `<li><div class="grow"><div class="t">${esc(v.name)}</div>${v.seconds ? `<div class="small">${Math.round(v.seconds)} s inspelning</div>` : ''}</div>
-        ${v.blob ? `<button data-hear="${esc(v.id)}" aria-label="Lyssna på ${esc(v.name)}">Lyssna</button>` : ''}
-        <button data-use="${esc(v.id)}">Välj</button>
-        <button data-del="${esc(v.id)}" aria-label="Ta bort ${esc(v.name)}">Ta bort</button></li>`).join('')
-    : '<li class="empty">Inga sparade röster än.</li>';
-}
-
-$('voiceList').addEventListener('click', async e => {
-  const b = e.target.closest('button'); if (!b) return;
-  const { use, del, hear } = b.dataset;
-  if (hear) play(voices.find(v => v.id === hear).blob);
-  if (use) { $('voiceSel').value = use; store.set('voice:' + engine, use); scrollTo({ top: 0, behavior: 'smooth' }); }
-  if (del) {
-    if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Säker?'; setTimeout(() => { b.dataset.sure = ''; b.textContent = 'Ta bort'; }, 3000); return; }
-    b.disabled = true;
-    try {
-      if (engine === 'free') await tx('voices', 'readwrite', s => s.delete(del));
-      else await xi('/voices/' + encodeURIComponent(del), { method: 'DELETE' });
-      await loadVoices();
-    } catch (err) { b.disabled = false; say($('cloneMsg'), err.message, 'err'); }
-  }
+$('ranks').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; pickRank = +b.dataset.r; updPicker(); });
+$('suits').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b || b.disabled) return;
+  st[pick.list][pick.idx] = pickRank * 4 + +b.dataset.s;
+  // jump to the next empty slot in the same row
+  const next = st[pick.list].indexOf(null);
+  $('picker').close();
+  renderAll();
+  if (next >= 0 && (pick.list !== 'bDealer')) openPicker(pick.list, next, $('pickTitle').textContent);
 });
-$('voiceSel').addEventListener('change', e => store.set('voice:' + engine, e.target.value));
+$('pickRemove').addEventListener('click', () => { st[pick.list][pick.idx] = null; if (pick.list === 'bHand') compactBj(); $('picker').close(); renderAll(); });
+$('pickClose').addEventListener('click', () => $('picker').close());
 
-// ---------- Engine-dependent UI ----------
-function applyEngine() {
-  const prev = store.get('lang:' + engine) ?? (engine === 'free' ? 'sv' : '');
-  $('langSel').innerHTML = LANGS[engine].map(c => `<option value="${c}">${langName(c)}</option>`).join('');
-  $('langSel').value = LANGS[engine].includes(prev) ? prev : LANGS[engine][0];
-  $('recTip').textContent = engine === 'free'
-    ? 'Spela in 10–30 sekunder tydligt prat i ett tyst rum. Spela bara in dig själv, eller någon som har sagt ja till att rösten kopieras.'
-    : 'Spela in 30–60 sekunder tydligt prat i ett tyst rum. Spela bara in dig själv, eller någon som har sagt ja till att rösten kopieras.';
-  $('modeNote').innerHTML = engine === 'free'
-    ? `Gratisläge: rösterna sparas på din mobil. Ljudet görs av Chatterbox på Hugging Face, som kan ha kö och en daglig gräns.${store.get('hfToken') ? '' : ' Tips: lägg in en gratis Hugging Face-token under Inställningar.'}`
-    : (store.get('xiKey') ? 'ElevenLabs-läge.' : 'ElevenLabs-läge: lägg in din API-nyckel under Inställningar.');
-  loadVoices();
+function slots(id, list, title) {
+  $(id).innerHTML = st[list].map(cardHtml).join('');
+  [...$(id).children].forEach((b, i) => b.addEventListener('click', () => openPicker(list, i, title)));
 }
-$('langSel').addEventListener('change', e => store.set('lang:' + engine, e.target.value));
 
-// ---------- Settings ----------
-function syncSetVis() {
-  const e = document.querySelector('input[name=engine]:checked')?.value;
-  $('freeSet').hidden = e !== 'free'; $('elevenSet').hidden = e !== 'eleven';
+// ---------- Poker ----------
+let pokerTimer;
+function renderPoker() {
+  slots('pHand', 'pHand', 'Ditt kort');
+  slots('pBoard', 'pBoard', 'Kort på bordet');
+  $('opp').value = st.opp; $('oppN').textContent = st.opp;
+  clearTimeout(pokerTimer);
+  const hand = st.pHand.filter(c => c != null), board = st.pBoard.filter(c => c != null);
+  if (hand.length < 2) { $('pWin').textContent = '–'; $('pSub').textContent = 'Välj dina två kort.'; $('pHands').innerHTML = ''; return; }
+  if ([3, 4, 5, 0].indexOf(board.length) < 0) { $('pWin').textContent = '–'; $('pHands').innerHTML = ''; $('pSub').textContent = 'Bordet har 0, 3, 4 eller 5 kort. Lägg till fler.'; return; }
+  $('pSub').textContent = 'Räknar…';
+  pokerTimer = setTimeout(() => {
+    const r = Odds.poker(hand, board, st.opp, 20000);
+    $('pWin').textContent = pct(r.win + r.tie);
+    $('pSub').textContent = `chans att vinna mot ${st.opp} ${st.opp === 1 ? 'motståndare' : 'motståndare'}` + (r.tie > 0.005 ? ` (varav delad pott ${pct(r.tie)})` : '');
+    const rows = r.cats.map((p, i) => [Odds.HAND_NAMES[i], p]).filter(([, p]) => p > 0.0005).reverse();
+    const top = Math.max(...rows.map(r => r[1]));
+    $('pHands').innerHTML = '<li class="small" style="grid-template-columns:1fr">Din slutliga hand blir:</li>' +
+      rows.map(([n, p]) => `<li><span>${n}</span><span>${pct(p)}</span><div class="bar"><div style="width:${p / top * 100}%"></div></div></li>`).join('');
+  }, 30);
 }
-$('openSettings').addEventListener('click', () => {
-  document.querySelector(`input[name=engine][value=${engine}]`).checked = true;
-  $('hfToken').value = store.get('hfToken') || '';
-  $('apiKey').value = store.get('xiKey') || '';
-  $('showPremade').checked = store.get('premade') === '1';
-  say($('setMsg'), ''); syncSetVis();
-  $('settings').showModal();
-});
-document.querySelectorAll('input[name=engine]').forEach(r => r.addEventListener('change', syncSetVis));
-$('saveSettings').addEventListener('click', async () => {
-  const eng = document.querySelector('input[name=engine]:checked').value;
-  const tok = $('hfToken').value.trim(), key = $('apiKey').value.trim();
-  if (tok && !/^hf_/.test(tok)) return say($('setMsg'), 'En Hugging Face-token börjar med hf_', 'err');
-  if (eng === 'eleven' && key && key !== store.get('xiKey')) {
-    say($('setMsg'), 'Kollar nyckeln…');
-    try { await xi('/voices', {}, key); } catch (err) { return say($('setMsg'), err.message, 'err'); }
-  }
-  tok ? store.set('hfToken', tok) : store.del('hfToken');
-  key ? store.set('xiKey', key) : store.del('xiKey');
-  store.set('premade', $('showPremade').checked ? '1' : '0');
-  engine = eng; store.set('engine', eng);
-  $('settings').close();
-  applyEngine();
-});
-$('closeSettings').addEventListener('click', () => $('settings').close());
-$('forget').addEventListener('click', () => {
-  store.del('hfToken'); store.del('xiKey'); hf = null;
-  $('hfToken').value = ''; $('apiKey').value = '';
-  say($('setMsg'), 'Nycklarna är borttagna från mobilen.', 'ok');
-  applyEngine();
-});
+$('opp').addEventListener('input', e => { st.opp = +e.target.value; save(); renderPoker(); });
+$('pClear').addEventListener('click', () => { st.pHand = [null, null]; st.pBoard = [null, null, null, null, null]; renderAll(); });
 
-// ---------- Speak ----------
-$('text').value = store.get('draft') || '';
-const updCount = () => { $('count').textContent = `${$('text').value.length} / 2000`; store.set('draft', $('text').value); };
-$('text').addEventListener('input', updCount); updCount();
+// ---------- Blackjack ----------
+const bjVal = c => Math.min(10, (c >> 2) + 2 === 14 ? 1 : (c >> 2) + 2 > 10 ? 10 : (c >> 2) + 2);
+function compactBj() { st.bHand = st.bHand.filter(c => c != null); while (st.bHand.length < 2) st.bHand.push(null); }
+function renderBj() {
+  if (st.bHand.every(c => c != null) && Odds.handTotal(st.bHand.map(bjVal))[0] < 21) st.bHand.push(null); // room for one more card
+  slots('bHand', 'bHand', 'Ditt kort');
+  slots('bDealer', 'bDealer', 'Dealerns kort');
+  const hand = st.bHand.filter(c => c != null).map(bjVal), up = st.bDealer[0];
+  if (hand.length < 2 || up == null) { $('bAdvice').textContent = '–'; $('bSub').textContent = 'Välj minst två egna kort och dealerns kort.'; $('bOut').innerHTML = ''; return; }
+  const r = Odds.blackjack(hand, bjVal(up));
+  const name = { stand: 'Stanna', hit: 'Ta kort', double: 'Dubbla' };
+  if (r.total > 21) { $('bAdvice').textContent = 'Tjock'; $('bSub').textContent = `Du har ${r.total}. Handen är förlorad.`; $('bOut').innerHTML = ''; return; }
+  $('bAdvice').textContent = r.blackjack ? 'Blackjack!' : name[r.best];
+  const pair = hand.length === 2 && hand[0] === hand[1];
+  $('bSub').textContent = `Du har ${r.soft ? 'mjuk ' : ''}${r.total}.` + (r.total < 21 ? ` Risk att bli tjock på nästa kort: ${pct(r.bustNext)}.` : '') + (pair ? ' (Delning räknas inte.)' : '');
+  $('bOut').innerHTML = r.options.map(o => `<li class="${o.id === r.best ? 'best' : ''}"><span>${o.label}</span><span>vinst ${pct(o.r.w)} · lika ${pct(o.r.p)}</span><div class="bar"><div style="width:${o.r.w * 100}%"></div></div></li>`).join('');
+}
+$('bClear').addEventListener('click', () => { st.bHand = [null, null]; st.bDealer = [null]; renderAll(); });
 
-$('speakBtn').addEventListener('click', async () => {
-  const voice = voices.find(v => v.id === $('voiceSel').value), text = $('text').value.trim(), lang = $('langSel').value;
-  if (!voice) return say($('speakMsg'), 'Lägg till en röst först.', 'err');
-  if (!text) return say($('speakMsg'), 'Skriv något som rösten ska säga.', 'err');
-  $('speakBtn').disabled = true;
-  const progress = m => say($('speakMsg'), m);
-  progress('Gör ljud…');
+// ---------- Dice ----------
+const PIPS = { 1: [5], 2: [3, 7], 3: [3, 5, 7], 4: [1, 3, 7, 9], 5: [1, 3, 5, 7, 9], 6: [1, 3, 4, 6, 7, 9] };
+const dieHtml = (v, keep) => `<button class="die${keep ? ' keep' : ''}" aria-label="Tärning ${v}, tryck för att ändra">${
+  Array.from({ length: 9 }, (_, i) => PIPS[v].includes(i + 1) ? '<i></i>' : '<b></b>').join('')}</button>`;
+function renderDice() {
+  $('dice').innerHTML = st.dice.map(v => dieHtml(v)).join('');
+  [...$('dice').children].forEach((b, i) => b.addEventListener('click', () => { st.dice[i] = st.dice[i] % 6 + 1; renderAll(); }));
+  document.querySelectorAll('#rollsLeft button').forEach(b => b.setAttribute('aria-pressed', +b.dataset.v === st.rolls));
+  $('addDie').disabled = st.dice.length >= 5; $('rmDie').disabled = st.dice.length === 0;
+  const res = Odds.yatzy(st.dice.slice(), st.rolls);
+  const full = st.dice.length === 5;
+  $('yatzyOut').innerHTML = res.map(r => `<li><span>${r.name}</span><b>${pct(r.p)}</b>
+    <div class="bar"><div style="width:${r.p * 100}%"></div></div>
+    ${full && st.rolls > 0 && r.p < 1 && r.p > 0 ? `<div class="keepdice">Spara: ${r.keep.length ? r.keep.map(v => `<span class="mini">${v}</span>`).join('') : 'inga – slå om alla'}</div>` : ''}</li>`).join('');
+}
+document.querySelectorAll('#rollsLeft button').forEach(b => b.addEventListener('click', () => { st.rolls = +b.dataset.v; renderAll(); }));
+$('addDie').addEventListener('click', () => { st.dice.push(1); renderAll(); });
+$('rmDie').addEventListener('click', () => { st.dice.pop(); renderAll(); });
+$('randDice').addEventListener('click', () => { st.dice = st.dice.map(() => 1 + Math.floor(Math.random() * 6)); renderAll(); });
+
+$('diceCam').addEventListener('change', async e => {
+  const f = e.target.files[0]; if (!f) return;
+  const msg = $('diceMsg'); msg.className = 'msg'; msg.textContent = 'Läser bilden…';
   try {
-    let blob;
-    if (engine === 'free') blob = await speakFree(voice, text, lang, progress);
-    else {
-      const body = lang ? { text, model_id: 'eleven_turbo_v2_5', language_code: lang } : { text, model_id: 'eleven_multilingual_v2' };
-      blob = await (await xi(`/text-to-speech/${encodeURIComponent(voice.id)}?output_format=mp3_44100_128`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'audio/mpeg' }, body: JSON.stringify(body),
-      })).blob();
+    const bmp = await createImageBitmap(f, { imageOrientation: 'from-image' });
+    const sc = Math.min(1, 900 / Math.max(bmp.width, bmp.height));
+    const cv = $('diceCanvas'); cv.width = Math.round(bmp.width * sc); cv.height = Math.round(bmp.height * sc);
+    const ctx = cv.getContext('2d'); ctx.drawImage(bmp, 0, 0, cv.width, cv.height);
+    await new Promise(r => setTimeout(r, 20));
+    const dice = DiceReader.read(cv);
+    cv.hidden = false;
+    ctx.lineWidth = Math.max(3, cv.width / 200); ctx.font = `800 ${Math.round(cv.width / 16)}px Rubik, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (const d of dice) {
+      ctx.strokeStyle = '#f2c14e';
+      for (const p of d.pips) { ctx.beginPath(); ctx.arc(p.cx, p.cy, Math.max(p.bw, p.bh) / 2 + 3, 0, 7); ctx.stroke(); }
+      const r = d.diam * 2.4;
+      ctx.fillStyle = 'rgba(15,61,46,.85)'; ctx.beginPath(); ctx.arc(d.cx, d.cy - r, cv.width / 22, 0, 7); ctx.fill();
+      ctx.fillStyle = '#f2c14e'; ctx.fillText(d.value, d.cx, d.cy - r);
     }
-    play(blob);
-    say($('speakMsg'), '');
-    await addHistory({ text, voice: voice.name, lang: langName(lang), blob, time: Date.now() });
-  } catch (err) {
-    say($('speakMsg'), engine === 'free' ? freeError(err) : err.message, 'err');
-  } finally { $('speakBtn').disabled = false; }
-});
-
-let playUrl;
-function play(blob) {
-  if (playUrl) URL.revokeObjectURL(playUrl);
-  playUrl = URL.createObjectURL(blob);
-  const p = $('player'); p.src = playUrl; p.hidden = false; p.play().catch(() => {});
-}
-
-// ---------- Recording ----------
-let rec, chunks = [], stream, sampleBlob = null, timer, t0, ac, raf;
-$('recBtn').addEventListener('click', () => rec?.state === 'recording' ? stopRec() : startRec());
-
-async function startRec() {
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    if (!dice.length) { msg.className = 'msg err'; msg.textContent = 'Hittade inga tärningar. Prova närmare, ovanifrån och med bra ljus.'; return; }
+    st.dice = dice.slice(0, 5).map(d => d.value);
+    msg.className = 'msg ok';
+    msg.textContent = `Hittade ${dice.length} tärning${dice.length === 1 ? '' : 'ar'}: ${dice.map(d => d.value).join(', ')}.` + (dice.length > 5 ? ' Använder de 5 första.' : '') + ' Stämmer det inte? Tryck på en tärning för att ändra.';
+    renderAll();
   } catch {
-    return say($('cloneMsg'), 'Mikrofonen är blockerad. Tillåt mikrofon för den här sidan i webbläsarens inställningar.', 'err');
-  }
-  chunks = [];
-  rec = new MediaRecorder(stream);
-  rec.ondataavailable = e => e.data.size && chunks.push(e.data);
-  rec.onstop = () => setSample(new Blob(chunks, { type: rec.mimeType || 'audio/webm' }));
-  rec.start();
-  $('recBtn').classList.add('on'); $('recBtn').setAttribute('aria-label', 'Sluta spela in');
-  $('recHint').textContent = 'Spelar in… tryck för att sluta';
-  t0 = Date.now();
-  timer = setInterval(() => {
-    const s = Math.floor((Date.now() - t0) / 1000);
-    $('recTime').textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-    if (s >= 180) stopRec();
-  }, 250);
-  ac = new (window.AudioContext || window.webkitAudioContext)();
-  const an = ac.createAnalyser(); an.fftSize = 512;
-  ac.createMediaStreamSource(stream).connect(an);
-  const buf = new Uint8Array(an.fftSize);
-  const tick = () => {
-    an.getByteTimeDomainData(buf);
-    let m = 0; for (const v of buf) m = Math.max(m, Math.abs(v - 128));
-    $('level').style.width = Math.min(100, m / 1.28 * 1.6) + '%';
-    raf = requestAnimationFrame(tick);
-  };
-  tick();
-}
-function stopRec() {
-  rec.stop();
-  stream.getTracks().forEach(t => t.stop());
-  clearInterval(timer); cancelAnimationFrame(raf); ac?.close();
-  $('level').style.width = '0';
-  $('recBtn').classList.remove('on'); $('recBtn').setAttribute('aria-label', 'Börja spela in');
-  $('recHint').textContent = 'Tryck för att spela in igen';
-}
-$('fileIn').addEventListener('change', e => { const f = e.target.files[0]; if (f) setSample(f); });
+    msg.className = 'msg err'; msg.textContent = 'Kunde inte läsa bilden. Försök igen.';
+  } finally { e.target.value = ''; }
+});
 
-function setSample(blob) {
-  sampleBlob = blob;
-  const a = $('sample'); a.src = URL.createObjectURL(blob); a.hidden = false;
-  updCloneBtn();
-}
-const updCloneBtn = () => { $('cloneBtn').disabled = !(sampleBlob && $('consent').checked && $('voiceName').value.trim()); };
-$('consent').addEventListener('change', updCloneBtn);
-$('voiceName').addEventListener('input', updCloneBtn);
 
-$('cloneBtn').addEventListener('click', async () => {
-  const name = $('voiceName').value.trim();
-  $('cloneBtn').disabled = true;
-  say($('cloneMsg'), 'Förbereder ljudet…');
+// ---------- Card photos (beta) ----------
+const LIMIT = { pHand: 2, pBoard: 5, bHand: 8, bDealer: 1 };
+const cardName = c => RANKS[c >> 2] + SUITS[c & 3];
+document.querySelectorAll('input[data-list]').forEach(inp => inp.addEventListener('change', async e => {
+  const f = e.target.files[0], list = e.target.dataset.list; if (!f) return;
+  const msg = e.target.closest('.card').querySelector('.camMsg');
+  const say = (t, k = '') => { msg.textContent = t; msg.className = 'msg camMsg ' + k; };
   try {
-    let wav, seconds;
-    try { ({ wav, seconds } = await toWav(sampleBlob, engine === 'free' ? 30 : 180)); }
-    catch { throw new Error('Kunde inte läsa ljudet. Prova att spela in igen, eller välj en annan fil.'); }
-    const min = engine === 'free' ? 5 : 10;
-    if (seconds < min) throw new Error(`Inspelningen är för kort. Spela in minst ${engine === 'free' ? 10 : 30} sekunder.`);
-    let id;
-    if (engine === 'free') {
-      id = 'local-' + Date.now();
-      const ok = await tx('voices', 'readwrite', s => s.put({ id, name, blob: wav, seconds: Math.min(seconds, 30), time: Date.now() }));
-      if (ok === null) throw new Error('Kunde inte spara rösten på mobilen.');
-      say($('cloneMsg'), `”${name}” är sparad. Välj den ovan och skriv något!`, 'ok');
-    } else {
-      say($('cloneMsg'), 'Skapar rösten hos ElevenLabs…');
-      const fd = new FormData();
-      fd.append('name', name); fd.append('description', 'Skapad med My Voices'); fd.append('files', wav, 'sample.wav');
-      id = (await (await xi('/voices/add', { method: 'POST', body: fd })).json()).voice_id;
-      say($('cloneMsg'), `”${name}” är klar. Välj den ovan och skriv något!`, 'ok');
-    }
-    store.set('voice:' + engine, id);
-    $('voiceName').value = ''; $('consent').checked = false; sampleBlob = null; $('sample').hidden = true;
-    $('recTime').textContent = '0:00'; $('recHint').textContent = 'Tryck för att spela in'; $('fileIn').value = '';
-    await loadVoices();
-  } catch (err) {
-    say($('cloneMsg'), err.message, 'err');
-  } finally { updCloneBtn(); }
-});
+    const bmp = await createImageBitmap(f, { imageOrientation: 'from-image' });
+    const found = await CardReader.read(bmp, t => say(t));
+    const taken = new Set(list.startsWith('p') ? [...st.pHand, ...st.pBoard].filter((c, i) => c != null) : []);
+    // in poker the same card cannot be in two places: ignore cards already used in the other row
+    const other = list === 'pHand' ? st.pBoard : list === 'pBoard' ? st.pHand : [];
+    const cards = found.map(x => x.card).filter(c => !other.includes(c)).slice(0, LIMIT[list]);
+    if (!cards.length) return say('Hittade inga kort. Fota närmare så att hörnen med siffra och symbol syns tydligt, eller tryck in korten.', 'err');
+    if (list === 'bHand') { st.bHand = cards.slice(); if (cards.length < 2) st.bHand.push(null); }
+    else { st[list] = st[list].map((_, i) => cards[i] ?? null); }
+    renderAll();
+    say(`Hittade: ${cards.map(cardName).join(', ')}. Kolla att det stämmer – tryck på ett kort för att rätta.`, 'ok');
+  } catch {
+    say('Kortigenkänningen kunde inte starta. Kolla internet och försök igen, eller tryck in korten.', 'err');
+  } finally { e.target.value = ''; }
+}));
 
-// ---------- History (last 30 clips) ----------
-let clips = [];
-async function loadHistory() {
-  clips = ((await tx('clips', 'readonly', s => s.getAll())) || []).sort((a, b) => b.time - a.time);
-  $('history').innerHTML = clips.length
-    ? clips.map((c, i) => `<li><div class="grow"><div class="t">${esc(c.text.length > 80 ? c.text.slice(0, 80) + '…' : c.text)}</div>
-        <div class="small">${esc(c.voice)} · ${esc(c.lang)} · ${new Date(c.time).toLocaleString('sv-SE')}</div></div>
-        <button data-play="${i}" aria-label="Spela">Spela</button>
-        <button data-save="${i}" aria-label="Spara som fil">Spara</button>
-        <button data-rm="${i}" aria-label="Ta bort">✕</button></li>`).join('')
-    : '<li class="empty">Klippen du gör hamnar här.</li>';
+function renderAll() { save(); renderDice(); renderPoker(); renderBj(); }
+renderAll();
 }
-async function addHistory(c) {
-  await tx('clips', 'readwrite', s => s.put(c));
-  const keys = ((await tx('clips', 'readonly', s => s.getAllKeys())) || []).sort((a, b) => b - a);
-  for (const k of keys.slice(30)) await tx('clips', 'readwrite', s => s.delete(k));
-  loadHistory();
-}
-$('history').addEventListener('click', async e => {
-  const d = e.target.closest('button')?.dataset; if (!d) return;
-  if (d.play) play(clips[d.play].blob);
-  if (d.save) {
-    const c = clips[d.save], ext = /wav/.test(c.blob.type) ? 'wav' : 'mp3';
-    const file = new File([c.blob], `my-voices-${c.time}.${ext}`, { type: c.blob.type || 'audio/mpeg' });
-    if (navigator.canShare?.({ files: [file] })) { try { await navigator.share({ files: [file] }); return; } catch (err) { if (err.name === 'AbortError') return; } }
-    const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click();
-  }
-  if (d.rm) { await tx('clips', 'readwrite', s => s.delete(clips[d.rm].time)); loadHistory(); }
-});
-
-// ---------- Start ----------
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
-loadHistory();
-applyEngine();
