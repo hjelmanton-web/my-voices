@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="sv">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -18,94 +18,97 @@
 <body>
 <header>
   <h1>My Voices</h1>
-  <button id="openSettings" class="ghost" aria-label="Settings">Settings</button>
+  <button id="openSettings" class="ghost">Inställningar</button>
 </header>
 
 <main>
-  <!-- Setup: shown until an API key is saved -->
-  <section id="setup" class="card" hidden>
-    <h2>Connect ElevenLabs</h2>
-    <p>Paste your ElevenLabs API key. It is stored only on this phone and sent only to ElevenLabs.</p>
-    <ol class="steps">
-      <li>Sign in at <a href="https://elevenlabs.io/app/settings/api-keys" target="_blank" rel="noopener">elevenlabs.io → API keys</a></li>
-      <li>Create a key and copy it</li>
-      <li>Paste it below</li>
-    </ol>
-    <form id="keyForm">
-      <label for="apiKey">API key</label>
-      <input id="apiKey" type="password" autocomplete="off" placeholder="sk_..." required>
-      <button type="submit" class="primary">Save key</button>
-      <p id="keyMsg" class="msg"></p>
-    </form>
+  <p id="modeNote" class="note"></p>
+
+  <!-- Speak -->
+  <section class="card speak">
+    <h2>Få den att prata</h2>
+    <label for="voiceSel">Röst</label>
+    <select id="voiceSel"></select>
+
+    <label for="langSel">Språk</label>
+    <select id="langSel"></select>
+
+    <label for="text">Vad ska den säga?</label>
+    <textarea id="text" rows="4" maxlength="2000" placeholder="Skriv vad som helst, på språket du valt…"></textarea>
+    <div class="row between"><span id="count" class="small">0 / 2000</span></div>
+
+    <button id="speakBtn" class="primary big">Säg det</button>
+    <p id="speakMsg" class="msg" role="status"></p>
+    <audio id="player" controls hidden></audio>
   </section>
 
-  <div id="app" hidden>
-    <!-- Speak -->
-    <section class="card speak">
-      <h2>Make it talk</h2>
-      <label for="voiceSel">Voice</label>
-      <select id="voiceSel"></select>
+  <!-- New voice -->
+  <section class="card">
+    <h2>Lägg till en röst</h2>
+    <p class="small" id="recTip"></p>
+    <label for="voiceName">Namn</label>
+    <input id="voiceName" type="text" maxlength="60" placeholder="t.ex. Jag, Morfar (med lov)">
 
-      <label for="langSel">Language</label>
-      <select id="langSel"></select>
-
-      <label for="text">What should it say?</label>
-      <textarea id="text" rows="4" maxlength="2500" placeholder="Type anything, in the language you picked…"></textarea>
-      <div class="row between"><span id="count" class="small">0 / 2500</span></div>
-
-      <button id="speakBtn" class="primary big">Speak</button>
-      <p id="speakMsg" class="msg"></p>
-      <audio id="player" controls hidden></audio>
-    </section>
-
-    <!-- New voice -->
-    <section class="card">
-      <h2>Add a voice</h2>
-      <p class="small">Record 30–60 seconds of clear talking in a quiet room. Only record yourself, or someone who has agreed to have their voice cloned.</p>
-      <label for="voiceName">Name</label>
-      <input id="voiceName" type="text" maxlength="60" placeholder="e.g. Me, Grandpa (with permission)">
-
-      <div class="recorder">
-        <button id="recBtn" class="rec" aria-label="Start recording"><span></span></button>
-        <div>
-          <div id="recTime" class="time">0:00</div>
-          <div id="recHint" class="small">Tap to record</div>
-        </div>
+    <div class="recorder">
+      <button id="recBtn" class="rec" aria-label="Börja spela in"><span></span></button>
+      <div>
+        <div id="recTime" class="time">0:00</div>
+        <div id="recHint" class="small">Tryck för att spela in</div>
       </div>
-      <div class="meter"><div id="level"></div></div>
-      <audio id="sample" controls hidden></audio>
+    </div>
+    <div class="meter"><div id="level"></div></div>
+    <audio id="sample" controls hidden></audio>
 
-      <p class="small">Or pick an audio file: <input id="fileIn" type="file" accept="audio/*"></p>
+    <p class="small">Eller välj en ljudfil: <input id="fileIn" type="file" accept="audio/*"></p>
 
-      <label class="check"><input id="consent" type="checkbox"> This is my voice, or I have permission to clone it</label>
-      <button id="cloneBtn" class="primary" disabled>Create voice</button>
-      <p id="cloneMsg" class="msg"></p>
-    </section>
+    <label class="check"><input id="consent" type="checkbox"> Det här är min röst, eller så har jag fått lov att kopiera den</label>
+    <button id="cloneBtn" class="primary" disabled>Spara röst</button>
+    <p id="cloneMsg" class="msg" role="status"></p>
+  </section>
 
-    <!-- Saved voices -->
-    <section class="card">
-      <h2>Saved voices</h2>
-      <ul id="voiceList" class="list"></ul>
-    </section>
+  <!-- Saved voices -->
+  <section class="card">
+    <h2>Sparade röster</h2>
+    <ul id="voiceList" class="list"></ul>
+  </section>
 
-    <!-- History -->
-    <section class="card">
-      <h2>Recent clips</h2>
-      <ul id="history" class="list"></ul>
-    </section>
-  </div>
+  <!-- History -->
+  <section class="card">
+    <h2>Senaste klipp</h2>
+    <ul id="history" class="list"></ul>
+  </section>
 </main>
 
 <!-- Settings dialog -->
 <dialog id="settings">
-  <h2>Settings</h2>
-  <p class="small">Your API key is saved on this device only.</p>
-  <button id="changeKey" class="ghost">Change API key</button>
-  <button id="forget" class="danger">Remove key from this phone</button>
-  <label class="check"><input id="showPremade" type="checkbox"> Also show ElevenLabs' ready-made voices</label>
-  <form method="dialog"><button class="primary">Done</button></form>
+  <h2>Inställningar</h2>
+
+  <fieldset>
+    <legend>Röstmotor</legend>
+    <label class="check"><input type="radio" name="engine" value="free"> <span><b>Gratis</b> (Chatterbox via Hugging Face). Rösterna sparas på din mobil.</span></label>
+    <label class="check"><input type="radio" name="engine" value="eleven"> <span><b>ElevenLabs</b>. Bäst kvalitet, kloning kräver betald plan.</span></label>
+  </fieldset>
+
+  <div id="freeSet">
+    <label for="hfToken">Hugging Face-token (valfri, gratis)</label>
+    <input id="hfToken" type="password" autocomplete="off" placeholder="hf_...">
+    <p class="small">Utan token delar du en liten gratiskvot med andra. Med ett gratis konto på <a href="https://huggingface.co/join" target="_blank" rel="noopener">huggingface.co</a> får du mer: gå till <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener">Settings → Access Tokens</a>, skapa en token av typen <b>Read</b> och klistra in den här.</p>
+  </div>
+
+  <div id="elevenSet">
+    <label for="apiKey">ElevenLabs API-nyckel</label>
+    <input id="apiKey" type="password" autocomplete="off" placeholder="sk_...">
+    <p class="small">Skapa en nyckel på <a href="https://elevenlabs.io/app/settings/api-keys" target="_blank" rel="noopener">elevenlabs.io → API keys</a>.</p>
+    <label class="check"><input id="showPremade" type="checkbox"> Visa även ElevenLabs färdiga röster (gratis)</label>
+  </div>
+
+  <p class="small">Nycklar sparas bara på den här mobilen och skickas bara till respektive tjänst.</p>
+  <p id="setMsg" class="msg" role="status"></p>
+  <button id="saveSettings" class="primary">Spara</button>
+  <button id="forget" class="danger">Ta bort nycklar från mobilen</button>
+  <button id="closeSettings" class="ghost close">Stäng</button>
 </dialog>
 
-<script src="app.js"></script>
+<script type="module" src="app.js"></script>
 </body>
 </html>

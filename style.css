@@ -58,3 +58,10 @@ audio{width:100%;margin-top:12px}
 dialog{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:18px;width:min(92vw,420px);padding:20px}
 dialog::backdrop{background:rgba(0,0,0,.55)}
 dialog .ghost{width:100%}
+.note{font-size:15px;color:var(--mute);margin:6px 4px 0}
+fieldset{border:1px solid var(--line);border-radius:12px;padding:6px 12px 12px;margin:0 0 6px}
+legend{font-weight:600;padding:0 6px}
+fieldset .check{margin-top:10px}
+dialog .primary{margin-top:14px}
+[hidden]{display:none!important}
+dialog .close{margin-top:8px}
