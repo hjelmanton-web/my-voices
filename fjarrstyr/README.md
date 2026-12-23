@@ -11,12 +11,22 @@ Styr din Windows-dator från mobilen, även när du inte är hemma. Du ser skär
    - Om Windows varnar för en okänd fil: *Mer information* → *Kör ändå*.
    - Om brandväggen frågar: välj *Tillåt*.
 5. Fönstret visar en **adress** och en **kod**.
+6. **Bara för Android:** låt fönstret vara öppet och dubbelklicka på `Android-app.bat`. Första gången visas en länk: öppna den, godkänn HTTPS och gå tillbaka. Du får då en adress som börjar med `https://`, och den går att installera som en app.
+   - Datorns namn i Tailscale hamnar då i en offentlig lista över certifikat. Ingen kommer åt datorn genom den, men om namnet innehåller något privat kan du först byta det på [login.tailscale.com](https://login.tailscale.com/admin/machines).
 
 ## På mobilen
 
-1. Öppna adressen, till exempel `http://100.x.y.z:8765`, i Safari (iPhone) eller Chrome (Android).
-2. Lägg den på hemskärmen: *Dela → Lägg till på hemskärmen* (iPhone) eller *⋮ → Lägg till på startskärmen* (Android).
-3. Öppna den därifrån och skriv in koden. Det behövs bara en gång. På iPhone har hemskärmen en egen inloggning, så gör det i den här ordningen.
+**Android**
+
+1. Öppna `https://`-adressen i Chrome. Första gången kan det ta upp till en minut.
+2. Välj *⋮ → Installera app* (eller *Lägg till på startskärmen → Installera*).
+3. Öppna Fjärrstyr bland dina appar och skriv in koden. Det behövs bara en gång.
+
+**iPhone**
+
+1. Öppna adressen, till exempel `http://100.x.y.z:8765`, i Safari.
+2. Välj *Dela → Lägg till på hemskärmen*.
+3. Öppna den därifrån och skriv in koden. Hemskärmen har en egen inloggning, så gör det i den här ordningen.
 
 Testa sedan med wifi avstängt i mobilen, så vet du att det fungerar hemifrån.
 

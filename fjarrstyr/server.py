@@ -108,7 +108,8 @@ async def pair(request):
     if token is None:
         return web.json_response({"wait": auth.wait_seconds()}, status=403)
     response = web.json_response({"ok": True})
-    response.set_cookie(COOKIE, token, max_age=365 * 86400, httponly=True, samesite="Strict")
+    https = request.headers["Origin"].startswith("https:")
+    response.set_cookie(COOKIE, token, max_age=365 * 86400, httponly=True, samesite="Strict", secure=https)
     return response
 
 
@@ -323,14 +324,48 @@ def parse_tailscale(status):
     return ip, [n for n in (dns, dns.split(".")[0]) if n]
 
 
-def tailscale():
-    exe = shutil.which("tailscale") or os.path.expandvars(r"%ProgramFiles%\Tailscale\tailscale.exe")
+def parse_serve(status, port):
+    """The https address that Tailscale passes on to us, or None."""
+    for host, conf in (status.get("Web") or {}).items():
+        target = ((conf.get("Handlers") or {}).get("/") or {}).get("Proxy")
+        if host.endswith(":443") and target == f"http://127.0.0.1:{port}":
+            return f"https://{host.removesuffix(':443')}"
+    return None
+
+
+def tailscale_exe():
+    return shutil.which("tailscale") or os.path.expandvars(r"%ProgramFiles%\Tailscale\tailscale.exe")
+
+
+def tailscale_json(*args):
     try:
-        out = subprocess.run([exe, "status", "--json"], capture_output=True, timeout=10,
+        out = subprocess.run([tailscale_exe(), *args, "--json"], capture_output=True, timeout=10,
                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
-        return parse_tailscale(json.loads(out))
+        return json.loads(out) or {}
     except (OSError, ValueError, subprocess.TimeoutExpired):
-        return None, []
+        return {}
+
+
+def tailscale():
+    return parse_tailscale(tailscale_json("status"))
+
+
+def setup_android(port):
+    """Give the app an https address in the tailnet, which Chrome needs to install it."""
+    if not tailscale()[0]:
+        return "  Tailscale är inte igång på datorn. Starta det, logga in och försök igen."
+    print("\n  Om det visas en länk här under: öppna den på datorn, godkänn, och kom tillbaka hit.\n", flush=True)
+    try:
+        subprocess.run([tailscale_exe(), "serve", "--bg", f"http://127.0.0.1:{port}"])
+    except OSError as e:
+        return f"  Det gick inte att köra Tailscale: {e}"
+    address = parse_serve(tailscale_json("serve", "status"), port)
+    if not address:
+        return "  Det blev inte klart. Godkänn länken ovanför och kör den här filen igen."
+    print(f"\n  Klart. Öppna den här adressen i Chrome i mobilen:   {address}"
+          "\n  Välj sedan menyn med tre prickar och  Installera app  (eller Lägg till på startskärmen)."
+          "\n  Första gången kan det ta upp till en minut innan sidan visas.\n")
+    return None
 
 
 async def follow_tailscale(app, runner, port):
@@ -351,7 +386,8 @@ async def follow_tailscale(app, runner, port):
             else:
                 site, current = new, ip
                 app[HOSTS].update([ip, *names])
-                print(f"\n  Öppna den här adressen i mobilen:   http://{ip}:{port}\n", flush=True)
+                secure = parse_serve(await asyncio.to_thread(tailscale_json, "serve", "status"), port)
+                print(f"\n  Öppna den här adressen i mobilen:   {secure or f'http://{ip}:{port}'}\n", flush=True)
         elif not ip and not current and not warned:
             warned = True
             print("\n  Tailscale är inte igång på datorn. Installera det från tailscale.com/download,"
@@ -386,6 +422,7 @@ async def serve(pc, config, devices):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--glom-alla", action="store_true", help="koppla bort alla mobiler")
+    parser.add_argument("--android", action="store_true", help="gör appen installerbar i Android")
     args = parser.parse_args()
     data = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Fjarrstyr"
     data.mkdir(parents=True, exist_ok=True)
@@ -398,6 +435,8 @@ def main():
         config = load_config(HERE / "config.json")
     except ValueError as e:
         sys.exit(f"  Det är ett fel i config.json: {e}")
+    if args.android:
+        sys.exit(setup_android(int(config["port"])))
     import windows
     windows.init()
     try:

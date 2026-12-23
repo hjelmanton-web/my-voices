@@ -208,3 +208,23 @@ def test_config_is_created_and_read(tmp_path):
     assert server.load_config(path) == server.DEFAULT_CONFIG
     path.write_text(json.dumps({"port": 1}), encoding="utf-8-sig")
     assert server.load_config(path)["port"] == 1
+
+
+async def test_through_tailscale_https(aiohttp_client, pc, auth):
+    client = await aiohttp_client(server.make_app(auth, pc, server.DEFAULT_CONFIG, ["dator.t.ts.net"]))
+    headers = {"Host": "dator.t.ts.net", "Origin": "https://dator.t.ts.net"}
+    r = await client.post("/api/pair", json={"code": auth.code}, headers=headers)
+    assert r.status == 200 and "Secure" in r.headers["Set-Cookie"]
+    token = r.cookies[server.COOKIE].value
+    ws = await client.ws_connect("/ws", headers={**headers, "Cookie": f"{server.COOKIE}={token}"})
+    assert (await ws.receive_json())["t"] == "state"
+
+
+def test_serve_status():
+    def web(host, target):
+        return {"Web": {host: {"Handlers": {"/": {"Proxy": target}}}}}
+    ok = "http://127.0.0.1:8765"
+    assert server.parse_serve(web("dator.t.ts.net:443", ok), 8765) == "https://dator.t.ts.net"
+    assert server.parse_serve(web("dator.t.ts.net:443", "http://127.0.0.1:3000"), 8765) is None
+    assert server.parse_serve(web("dator.t.ts.net:8443", ok), 8765) is None
+    assert server.parse_serve({}, 8765) is None

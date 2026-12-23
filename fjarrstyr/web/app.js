@@ -20,11 +20,14 @@ async function start() {
   clearTimeout(retryTimer);
   if (ws) return;
   let res;
-  try { res = await fetch('/api/me'); } catch { return again(); }
-  if (res.status === 401) { $('app').hidden = true; $('pair').hidden = false; return; }
+  // Without a limit, a computer that is off leaves the app waiting for minutes.
+  const limit = new AbortController(), timer = setTimeout(() => limit.abort(), 8000);
+  try { res = await fetch('/api/me', { signal: limit.signal }); } catch { return again(); } finally { clearTimeout(timer); }
+  if (res.status === 401) { localStorage.removeItem('paired'); $('app').hidden = true; $('pair').hidden = false; return; }
   if (!res.ok) return again();
   if (ws) return;
   showPrograms((await res.json()).program);
+  localStorage.setItem('paired', '1');
   $('pair').hidden = true; $('app').hidden = false;
   connect();
 }
@@ -276,4 +279,6 @@ function fitHeight() {
 }
 if (window.visualViewport) visualViewport.addEventListener('resize', fitHeight);
 new ResizeObserver(draw).observe(canvas);
+if (localStorage.getItem('paired')) $('app').hidden = false;  // show "Ansluter…" at once
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js');
 fitHeight(); showQuality(); start();
