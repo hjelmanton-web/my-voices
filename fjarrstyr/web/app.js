@@ -64,7 +64,10 @@ function onInfo(m) {
   if (m.t === 'cursor') { cursor = m; draw(); }
   if (m.t === 'error') { status(m.text); setTimeout(() => status(''), 3000); }
   if (m.t === 'state') {
-    status(m.locked ? 'Datorn är låst eller visar en säkerhetsfråga. Det går inte att styra härifrån, den måste låsas upp på plats.' : '');
+    status({
+      locked: 'Datorn är låst eller visar en säkerhetsfråga. Det går inte att styra härifrån, den måste låsas upp på plats.',
+      capture: 'Datorn svarar men skickar ingen bild just nu. Försöker igen… Orsaken står i fönstret på datorn.',
+    }[m.problem] || '');
     $('monitorBox').hidden = m.monitors < 2;
     $('monitors').replaceChildren(...Array.from({ length: m.monitors }, (_, i) =>
       button(`Skärm ${i + 1}`, () => { resetView(); send({ t: 'monitor', i }); }, i === m.monitor)));

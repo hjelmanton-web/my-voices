@@ -182,7 +182,20 @@ async def test_locked_screen_is_reported(client, auth, pc):
     pc.locked = True
     await do_pair(client, auth)
     ws = await client.ws_connect("/ws", headers=origin(client))
-    assert (await ws.receive_json())["locked"] is True
+    assert (await ws.receive_json())["problem"] == "locked"
+
+
+async def test_capture_failure_is_not_called_locked_and_recovers(client, auth, monkeypatch):
+    def broken(*a):
+        raise OSError("BitBlt")
+    monkeypatch.setattr(FakeScreen, "grab", broken)
+    await do_pair(client, auth)
+    ws = await client.ws_connect("/ws", headers=origin(client))
+    assert (await ws.receive_json())["problem"] == "capture"
+    monkeypatch.undo()
+    assert (await ws.receive_json(timeout=5))["problem"] is None
+    while (await ws.receive(timeout=5)).data != b"jpeg":
+        pass
 
 
 async def test_forgotten_phone_is_disconnected(client, auth):

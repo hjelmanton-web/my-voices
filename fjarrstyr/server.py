@@ -138,6 +138,7 @@ class Session:
         self.in_flight = 0
         self.force = True
         self.held = set()
+        self.last_error = None
         self.wake = asyncio.Event()
 
     async def run(self):
@@ -255,14 +256,14 @@ class Session:
                     continue
                 width, quality, fps = QUALITY[self.quality]
                 force, self.force = self.force, False
-                locked, monitors, index, frame = await loop.run_in_executor(
+                problem, monitors, index, frame = await loop.run_in_executor(
                     pool, self.capture, screen, width, quality, force)
                 self.monitors = monitors
-                new_state = {"t": "state", "locked": locked, "monitors": len(monitors), "monitor": index}
+                new_state = {"t": "state", "problem": problem, "monitors": len(monitors), "monitor": index}
                 if new_state != state:
                     state = new_state
                     await self.ws.send_json(state)
-                if locked:
+                if problem:
                     self.force = True
                     await asyncio.sleep(1)
                     continue
@@ -286,16 +287,22 @@ class Session:
             pool.shutdown(wait=False)
 
     def capture(self, screen, width, quality, force):
+        """(problem, monitors, monitor index, JPEG or None)"""
         if self.pc.is_locked():
-            return True, self.monitors, self.index, None
+            return "locked", self.monitors, self.index, None
         try:
             monitors = screen.monitors()
             index = min(self.index, len(monitors) - 1)
-            return False, monitors, index, screen.grab(monitors[index], width, quality, force)
-        except Exception:
-            # Capture fails while Windows switches to the lock screen or changes screens.
+            frame = screen.grab(monitors[index], width, quality, force)
+            self.last_error = None
+            return None, monitors, index, frame
+        except Exception as e:
+            # Happens briefly when screens change; keep trying, but say so if it is new.
+            if repr(e) != self.last_error:
+                self.last_error = repr(e)
+                print("Kan inte läsa av skärmen:", self.last_error, flush=True)
             screen.close()
-            return True, self.monitors, self.index, None
+            return "capture", self.monitors, self.index, None
 
 
 # ---------- start ----------
