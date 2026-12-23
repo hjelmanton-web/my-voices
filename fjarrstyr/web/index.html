@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>Fjärrstyr</title>
+<meta name="theme-color" content="#14171c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="Fjärrstyr">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="pair" hidden>
+  <h1>Koppla mobilen</h1>
+  <p>Skriv koden som visas i Fjärrstyr-fönstret på datorn.</p>
+  <form id="pairForm">
+    <label for="code">Kod, 8 siffror</label>
+    <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="9" placeholder="0000 0000" required>
+    <button class="primary">Koppla</button>
+  </form>
+  <p id="pairMsg" role="alert"></p>
+</main>
+
+<main id="app" hidden>
+  <div id="stage">
+    <canvas id="screen" aria-label="Datorns skärm"></canvas>
+    <p id="status" role="status">Ansluter…</p>
+    <button id="fit" hidden>Visa hela</button>
+  </div>
+
+  <div id="panel">
+    <section id="p-write">
+      <form id="textForm">
+        <textarea id="text" rows="1" aria-label="Text att skriva på datorn" placeholder="Skriv eller diktera"
+          autocomplete="off" autocapitalize="sentences"></textarea>
+        <button class="primary">Skicka</button>
+      </form>
+      <div class="keys">
+        <button data-mod="ctrl" aria-pressed="false">Ctrl</button>
+        <button data-mod="alt" aria-pressed="false">Alt</button>
+        <button data-mod="shift" aria-pressed="false">Skift</button>
+        <button data-mod="win" aria-pressed="false">Win</button>
+        <button data-key="esc">Esc</button>
+        <button data-key="tab">Tab</button>
+        <button data-key="left" aria-label="Vänster">←</button>
+        <button data-key="up" aria-label="Upp">↑</button>
+        <button data-key="down" aria-label="Ner">↓</button>
+        <button data-key="right" aria-label="Höger">→</button>
+        <button data-key="backspace" aria-label="Sudda">⌫</button>
+        <button data-key="enter">Enter</button>
+      </div>
+    </section>
+
+    <section id="p-buttons" hidden>
+      <h2>Ljud</h2>
+      <div class="keys">
+        <button data-key="prev">Förra</button>
+        <button data-key="playpause">Spela/paus</button>
+        <button data-key="next">Nästa</button>
+        <button data-key="voldown">Sänk</button>
+        <button data-key="volup">Höj</button>
+        <button data-key="mute">Tyst</button>
+      </div>
+      <h2>Öppna</h2>
+      <div class="keys" id="programs"></div>
+      <h2>Genvägar</h2>
+      <div class="keys">
+        <button data-key="c" data-mods="ctrl">Kopiera</button>
+        <button data-key="v" data-mods="ctrl">Klistra in</button>
+        <button data-key="z" data-mods="ctrl">Ångra</button>
+        <button data-key="tab" data-mods="alt">Byt fönster</button>
+        <button data-key="d" data-mods="win">Skrivbordet</button>
+        <button data-key="f4" data-mods="alt">Stäng fönster</button>
+      </div>
+    </section>
+
+    <section id="p-more" hidden>
+      <h2>Bildkvalitet</h2>
+      <div class="keys" id="quality">
+        <button data-quality="low">Låg (minst data)</button>
+        <button data-quality="mid">Mellan</button>
+        <button data-quality="high">Hög</button>
+      </div>
+      <div id="monitorBox" hidden>
+        <h2>Skärm</h2>
+        <div class="keys" id="monitors"></div>
+      </div>
+      <h2>Så styr du</h2>
+      <ul>
+        <li>Tryck: klicka. Två snabba tryck: dubbelklicka.</li>
+        <li>Dra med ett finger: scrolla.</li>
+        <li>Håll in och släpp: högerklicka.</li>
+        <li>Håll in och dra: flytta eller markera.</li>
+        <li>Två fingrar: zooma och flytta bilden.</li>
+      </ul>
+      <button id="lock" class="danger">Lås datorn</button>
+    </section>
+
+    <nav>
+      <button data-tab="write" aria-pressed="true">Skriv</button>
+      <button data-tab="buttons" aria-pressed="false">Knappar</button>
+      <button data-tab="more" aria-pressed="false">Mer</button>
+    </nav>
+  </div>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,208 @@
+"""Everything that touches Windows: mouse, keyboard, screen capture, power."""
+import ctypes
+import io
+import os
+import time
+from ctypes import wintypes
+
+import mss
+from PIL import Image
+
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+ULONG_PTR = ctypes.c_size_t
+
+
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG), ("mouseData", wintypes.DWORD),
+                ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD),
+                ("time", wintypes.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+
+class _INPUTUNION(ctypes.Union):
+    _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT)]
+
+
+class INPUT(ctypes.Structure):
+    _anonymous_ = ("u",)
+    _fields_ = [("type", wintypes.DWORD), ("u", _INPUTUNION)]
+
+
+user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
+user32.SendInput.restype = wintypes.UINT
+user32.OpenInputDesktop.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+user32.OpenInputDesktop.restype = wintypes.HANDLE
+user32.CloseDesktop.argtypes = [wintypes.HANDLE]
+user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+user32.VkKeyScanW.argtypes = [wintypes.WCHAR]
+user32.VkKeyScanW.restype = ctypes.c_short
+kernel32.SetThreadExecutionState.argtypes = [wintypes.DWORD]
+kernel32.SetThreadExecutionState.restype = wintypes.DWORD
+
+KEYUP, UNICODE, EXTENDED = 0x2, 0x4, 0x1
+BUTTONS = {"left": (0x2, 0x4), "right": (0x8, 0x10), "middle": (0x20, 0x40)}
+WHEEL, HWHEEL = 0x800, 0x1000
+MODS = {"ctrl": 0x11, "alt": 0x12, "shift": 0x10, "win": 0x5B}
+KEYS = {
+    "enter": 0x0D, "esc": 0x1B, "tab": 0x09, "backspace": 0x08, "space": 0x20,
+    "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28, "delete": 0x2E,
+    "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22, "win": 0x5B,
+    "mute": 0xAD, "voldown": 0xAE, "volup": 0xAF,
+    "next": 0xB0, "prev": 0xB1, "playpause": 0xB3,
+    **{f"f{n}": 0x6F + n for n in range(1, 13)},
+}
+EXTENDED_KEYS = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2E, 0x5B,
+                 0xAD, 0xAE, 0xAF, 0xB0, 0xB1, 0xB3}
+
+
+def init():
+    # Without this, coordinates are wrong on screens with 125 %/150 % scaling.
+    try:
+        user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    except AttributeError:
+        user32.SetProcessDPIAware()
+
+
+def _send(*inputs):
+    arr = (INPUT * len(inputs))(*inputs)
+    user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
+
+
+def _mouse(flags, data=0):
+    return INPUT(type=0, mi=MOUSEINPUT(0, 0, data & 0xFFFFFFFF, flags, 0, 0))
+
+
+def _vk(vk, up=False):
+    flags = (KEYUP if up else 0) | (EXTENDED if vk in EXTENDED_KEYS else 0)
+    return INPUT(type=1, ki=KEYBDINPUT(vk, 0, flags, 0, 0))
+
+
+def move(x, y):
+    user32.SetCursorPos(int(x), int(y))
+
+
+def button(name, down):
+    _send(_mouse(BUTTONS[name][0 if down else 1]))
+
+
+def scroll(dx, dy):
+    if dy:
+        _send(_mouse(WHEEL, dy))
+    if dx:
+        _send(_mouse(HWHEEL, dx))
+
+
+def press(key, mods=()):
+    """Press a named key or a single character, with modifiers held."""
+    held = [MODS[m] for m in mods]
+    if key in KEYS:
+        vk = KEYS[key]
+    elif len(key) == 1:
+        scan = user32.VkKeyScanW(key.lower())
+        if scan == -1:
+            raise ValueError(f"unknown key {key!r}")
+        vk = scan & 0xFF
+    else:
+        raise ValueError(f"unknown key {key!r}")
+    _send(*[_vk(m) for m in held], _vk(vk), _vk(vk, True), *[_vk(m, True) for m in reversed(held)])
+
+
+def type_text(text):
+    text = text.replace("\r\n", "\n")
+    for ch in text:
+        if ch in "\n\t":
+            press("enter" if ch == "\n" else "tab")
+            continue
+        raw = ch.encode("utf-16-le")
+        for i in range(0, len(raw), 2):
+            unit = int.from_bytes(raw[i:i + 2], "little")
+            _send(INPUT(type=1, ki=KEYBDINPUT(0, unit, UNICODE, 0, 0)),
+                  INPUT(type=1, ki=KEYBDINPUT(0, unit, UNICODE | KEYUP, 0, 0)))
+
+
+def cursor():
+    p = wintypes.POINT()
+    user32.GetCursorPos(ctypes.byref(p))
+    return p.x, p.y
+
+
+def is_locked():
+    """True on the lock screen, the sign-in screen and Windows' admin prompts."""
+    desk = user32.OpenInputDesktop(0, False, 0x0100)
+    if not desk:
+        return True
+    user32.CloseDesktop(desk)
+    return False
+
+
+def lock():
+    user32.LockWorkStation()
+
+
+def launch(target):
+    os.startfile(target)
+
+
+def keep_awake(display=False):
+    # Lasts as long as the calling thread lives; call from the main thread.
+    kernel32.SetThreadExecutionState(0x80000000 | 0x1 | (0x2 if display else 0))
+
+
+def wake_display():
+    _send(INPUT(type=0, mi=MOUSEINPUT(1, 0, 0, 0x1, 0, 0)))
+    _send(INPUT(type=0, mi=MOUSEINPUT(-1, 0, 0, 0x1, 0, 0)))
+
+
+class Screen:
+    """Screen capture. Use one instance from one thread only."""
+
+    def __init__(self):
+        self.sct = None
+        self.layout = None
+        self.last = None
+
+    def _layout(self):
+        return tuple(user32.GetSystemMetrics(i) for i in (76, 77, 78, 79, 80))
+
+    def monitors(self):
+        layout = self._layout()
+        if self.sct is None or layout != self.layout:  # screens plugged in or removed
+            self.close()
+            self.sct = mss.MSS()
+            self.layout = layout
+        return [{k: m[k] for k in ("left", "top", "width", "height")} for m in self.sct.monitors[1:]]
+
+    def grab(self, monitor, max_width, quality, force):
+        """JPEG bytes, or None when nothing has changed since the last frame."""
+        shot = self.sct.grab(monitor)
+        raw = bytes(shot.bgra)
+        key = (shot.size, max_width, quality)
+        if not force and self.last == (key, raw):
+            return None
+        self.last = (key, raw)
+        img = Image.frombytes("RGB", shot.size, raw, "raw", "BGRX")
+        if img.width > max_width:
+            img = img.resize((max_width, round(img.height * max_width / img.width)),
+                             Image.Resampling.BILINEAR, reducing_gap=1.5)
+        out = io.BytesIO()
+        img.save(out, "JPEG", quality=quality)
+        return out.getvalue()
+
+    def close(self):
+        if self.sct:
+            self.sct.close()
+        self.sct = None
+        self.last = None
+
+
+def click(name, count=1):
+    for i in range(count):
+        if i:
+            time.sleep(0.03)
+        button(name, True)
+        button(name, False)

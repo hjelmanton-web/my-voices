@@ -1,0 +1,410 @@
+"""Fjärrstyr: control this Windows PC from a phone over Tailscale.
+
+Listens on this machine and on its Tailscale address only, never on the local
+network or the internet.
+"""
+import argparse
+import asyncio
+import ipaddress
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from aiohttp import WSMsgType, web
+
+from auth import Auth
+
+HERE = Path(__file__).resolve().parent
+WEB = HERE / "web"
+COOKIE = "fjarrstyr"
+TAILNET = ipaddress.ip_network("100.64.0.0/10")
+QUALITY = {  # max width, JPEG quality, frames per second
+    "low": (960, 40, 4),
+    "mid": (1366, 55, 8),
+    "high": (1920, 75, 15),
+}
+MAX_IN_FLIGHT = 2  # frames sent but not yet drawn, keeps the delay short on slow networks
+MAX_TEXT = 5000
+DEFAULT_CONFIG = {
+    "port": 8765,
+    "program": [
+        {"namn": "Webbläsare", "oppna": "https://www.google.com"},
+        {"namn": "Utforskaren", "oppna": "explorer.exe"},
+        {"namn": "Spotify", "oppna": "spotify:"},
+        {"namn": "YouTube", "oppna": "https://www.youtube.com"},
+        {"namn": "Anteckningar", "oppna": "notepad.exe"},
+    ],
+}
+
+AUTH = web.AppKey("auth", Auth)
+PC = web.AppKey("pc", object)
+CONFIG = web.AppKey("config", dict)
+HOSTS = web.AppKey("hosts", set)
+SESSIONS = web.AppKey("sessions", set)
+
+
+def load_config(path):
+    if not path.exists():
+        path.write_text(json.dumps(DEFAULT_CONFIG, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {**DEFAULT_CONFIG, **json.loads(path.read_text(encoding="utf-8-sig"))}
+
+
+# ---------- requests ----------
+
+def hostname(request):
+    return request.host.rsplit(":", 1)[0].lower()
+
+
+def same_origin(request):
+    return request.headers.get("Origin") in (f"http://{request.host}", f"https://{request.host}")
+
+
+def paired(request):
+    return request.app[AUTH].check(request.cookies.get(COOKIE))
+
+
+@web.middleware
+async def guard(request, handler):
+    # Refusing unknown host names stops other web pages from reaching us via DNS tricks.
+    if hostname(request) not in request.app[HOSTS]:
+        raise web.HTTPForbidden(text="Okänd adress")
+    return await handler(request)
+
+
+async def add_headers(request, response):
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; img-src 'self' blob: data:; "
+        f"connect-src 'self' ws://{request.host} wss://{request.host}; "
+        "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Cache-Control"] = "no-cache"
+
+
+async def index(request):
+    return web.FileResponse(WEB / "index.html")
+
+
+async def me(request):
+    if not paired(request):
+        raise web.HTTPUnauthorized()
+    return web.json_response({"program": [p["namn"] for p in request.app[CONFIG]["program"]]})
+
+
+async def pair(request):
+    if not same_origin(request):
+        raise web.HTTPForbidden()
+    try:
+        code = (await request.json())["code"]
+    except (ValueError, KeyError, TypeError):
+        raise web.HTTPBadRequest()
+    auth = request.app[AUTH]
+    token = auth.pair(code)
+    if token is None:
+        return web.json_response({"wait": auth.wait_seconds()}, status=403)
+    response = web.json_response({"ok": True})
+    response.set_cookie(COOKIE, token, max_age=365 * 86400, httponly=True, samesite="Strict")
+    return response
+
+
+async def websocket(request):
+    if not same_origin(request):
+        raise web.HTTPForbidden()
+    if not paired(request):
+        raise web.HTTPUnauthorized()
+    ws = web.WebSocketResponse(heartbeat=20, max_msg_size=64 * 1024, compress=False)
+    await ws.prepare(request)
+    session = Session(request.app, ws, request.cookies.get(COOKIE))
+    await session.run()
+    return ws
+
+
+# ---------- one connected phone ----------
+
+class Session:
+    def __init__(self, app, ws, token):
+        self.app, self.ws, self.token = app, ws, token
+        self.pc = app[PC]
+        self.monitors = []
+        self.index = 0
+        self.quality = "mid"
+        self.viewing = True
+        self.in_flight = 0
+        self.force = True
+        self.held = set()
+        self.wake = asyncio.Event()
+
+    async def run(self):
+        sessions = self.app[SESSIONS]
+        sessions.add(self)
+        self.pc.keep_awake(display=True)
+        self.pc.wake_display()
+        stream = asyncio.create_task(self.stream())
+        try:
+            async for msg in self.ws:
+                if msg.type != WSMsgType.TEXT:
+                    continue
+                try:
+                    await self.handle(json.loads(msg.data))
+                except (ValueError, KeyError, TypeError, AttributeError, OverflowError) as e:
+                    print("Ignorerade ett felaktigt kommando:", type(e).__name__)
+                except OSError:
+                    await self.ws.send_json({"t": "error", "text": "Det gick inte att öppna programmet."})
+        except ConnectionError:
+            pass
+        finally:
+            # This task may itself be cancelled when the phone vanishes, so everything
+            # that must happen is done before the first await.
+            for name in self.held:  # never leave a mouse button pressed
+                self.pc.button(name, False)
+            sessions.discard(self)
+            if not sessions:
+                self.pc.keep_awake(display=False)
+            stream.cancel()
+            await asyncio.gather(stream, return_exceptions=True)
+
+    def move(self, m):
+        if not self.monitors:
+            raise ValueError("no screen yet")
+        mon = self.monitors[min(self.index, len(self.monitors) - 1)]
+        x, y = (min(max(float(m[k]), 0.0), 1.0) for k in ("x", "y"))
+        self.pc.move(mon["left"] + int(x * (mon["width"] - 1)), mon["top"] + int(y * (mon["height"] - 1)))
+
+    async def handle(self, m):
+        t = m["t"]
+        if t == "ack":
+            self.in_flight = max(0, self.in_flight - 1)
+            self.wake.set()
+        elif t == "move":
+            self.move(m)
+        elif t == "click":
+            self.move(m)
+            self.pc.click("right" if m.get("button") == "right" else "left")
+        elif t == "down":
+            self.move(m)
+            self.held.add("left")
+            self.pc.button("left", True)
+        elif t == "up":
+            if "x" in m:
+                self.move(m)
+            if "left" in self.held:
+                self.held.discard("left")
+                self.pc.button("left", False)
+        elif t == "scroll":
+            self.move(m)
+            dx, dy = (int(min(max(float(m.get(k, 0)), -2400), 2400)) for k in ("dx", "dy"))
+            self.pc.scroll(dx, dy)
+        elif t == "text":
+            self.pc.type_text(str(m["text"])[:MAX_TEXT])
+        elif t == "key":
+            self.pc.press(str(m["key"]), [str(x) for x in m.get("mods", [])])
+        elif t == "launch":
+            i = int(m["i"])
+            program = self.app[CONFIG]["program"]
+            if not 0 <= i < len(program):
+                raise ValueError("no such program")
+            await asyncio.to_thread(self.pc.launch, program[i]["oppna"])
+        elif t == "lock":
+            self.pc.lock()
+        elif t == "quality":
+            if m["value"] not in QUALITY:
+                raise ValueError("no such quality")
+            self.quality = m["value"]
+            self.refresh()
+        elif t == "monitor":
+            self.index = max(0, int(m["i"]))
+            self.refresh()
+        elif t == "view":
+            self.viewing = bool(m["on"])
+            self.in_flight = 0
+            self.refresh()
+        else:
+            raise ValueError("unknown command")
+
+    def refresh(self):
+        self.force = True
+        self.wake.set()
+
+    async def stream(self):
+        # Windows screen capture must stay on one thread, so each session has its own.
+        pool = ThreadPoolExecutor(1)
+        loop = asyncio.get_running_loop()
+        screen = await loop.run_in_executor(pool, self.pc.Screen)
+        state = cur = None
+        next_check = time.monotonic() + 5
+        try:
+            while not self.ws.closed:
+                started = time.monotonic()
+                if started >= next_check:
+                    next_check = started + 5
+                    if not self.app[AUTH].check(self.token):  # phone was forgotten on the PC
+                        await self.ws.close(code=4401)
+                        return
+                if not self.viewing or self.in_flight >= MAX_IN_FLIGHT:
+                    self.wake.clear()
+                    try:
+                        await asyncio.wait_for(self.wake.wait(), 1)
+                    except asyncio.TimeoutError:
+                        pass
+                    continue
+                width, quality, fps = QUALITY[self.quality]
+                force, self.force = self.force, False
+                locked, monitors, index, frame = await loop.run_in_executor(
+                    pool, self.capture, screen, width, quality, force)
+                self.monitors = monitors
+                new_state = {"t": "state", "locked": locked, "monitors": len(monitors), "monitor": index}
+                if new_state != state:
+                    state = new_state
+                    await self.ws.send_json(state)
+                if locked:
+                    self.force = True
+                    await asyncio.sleep(1)
+                    continue
+                mon, (x, y) = monitors[index], self.pc.cursor()
+                new_cur = {"t": "cursor", "x": round((x - mon["left"]) / mon["width"], 4),
+                           "y": round((y - mon["top"]) / mon["height"], 4)}
+                if new_cur != cur:
+                    cur = new_cur
+                    await self.ws.send_json(cur)
+                if frame is not None:
+                    self.in_flight += 1
+                    await self.ws.send_bytes(frame)
+                await asyncio.sleep(max(0.005, 1 / fps - (time.monotonic() - started)))
+        except ConnectionError:
+            pass
+        except Exception as e:
+            print("Skärmvisningen stannade:", repr(e))
+            await self.ws.close()
+        finally:
+            await loop.run_in_executor(pool, screen.close)
+            pool.shutdown(wait=False)
+
+    def capture(self, screen, width, quality, force):
+        if self.pc.is_locked():
+            return True, self.monitors, self.index, None
+        try:
+            monitors = screen.monitors()
+            index = min(self.index, len(monitors) - 1)
+            return False, monitors, index, screen.grab(monitors[index], width, quality, force)
+        except Exception:
+            # Capture fails while Windows switches to the lock screen or changes screens.
+            screen.close()
+            return True, self.monitors, self.index, None
+
+
+# ---------- start ----------
+
+def make_app(auth, pc, config, hosts=()):
+    app = web.Application(middlewares=[guard], client_max_size=4096)
+    app[AUTH], app[PC], app[CONFIG] = auth, pc, config
+    app[HOSTS] = {"127.0.0.1", "localhost", *hosts}
+    app[SESSIONS] = set()
+    app.on_response_prepare.append(add_headers)
+    app.router.add_get("/", index)
+    app.router.add_get("/api/me", me)
+    app.router.add_post("/api/pair", pair)
+    app.router.add_get("/ws", websocket)
+    app.router.add_static("/", WEB)
+    return app
+
+
+def parse_tailscale(status):
+    """(address, names) from `tailscale status --json`, or (None, [])."""
+    if status.get("BackendState") != "Running":
+        return None, []
+    me = status.get("Self") or {}
+    ip = next((a for a in me.get("TailscaleIPs") or [] if ipaddress.ip_address(a) in TAILNET), None)
+    dns = (me.get("DNSName") or "").rstrip(".").lower()
+    return ip, [n for n in (dns, dns.split(".")[0]) if n]
+
+
+def tailscale():
+    exe = shutil.which("tailscale") or os.path.expandvars(r"%ProgramFiles%\Tailscale\tailscale.exe")
+    try:
+        out = subprocess.run([exe, "status", "--json"], capture_output=True, timeout=10,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+        return parse_tailscale(json.loads(out))
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None, []
+
+
+async def follow_tailscale(app, runner, port):
+    """Listen on the Tailscale address, also when Tailscale starts later or changes address."""
+    site = current = None
+    warned = False
+    while True:
+        ip, names = await asyncio.to_thread(tailscale)
+        if ip and ip != current:
+            if site:
+                await site.stop()
+                site = current = None
+            new = web.TCPSite(runner, ip, port)
+            try:
+                await new.start()
+            except OSError:
+                pass  # the address is not ready yet; try again below
+            else:
+                site, current = new, ip
+                app[HOSTS].update([ip, *names])
+                print(f"\n  Öppna den här adressen i mobilen:   http://{ip}:{port}\n", flush=True)
+        elif not ip and not current and not warned:
+            warned = True
+            print("\n  Tailscale är inte igång på datorn. Installera det från tailscale.com/download,"
+                  "\n  logga in, så hittar programmet det av sig självt.\n", flush=True)
+        await asyncio.sleep(30 if current else 5)
+
+
+def show_code(code):
+    print(f"  Kod för att koppla en ny mobil:   {code[:4]} {code[4:]}", flush=True)
+
+
+async def serve(pc, config, devices):
+    auth = Auth(devices, show_code)
+    app = make_app(auth, pc, config)
+    runner = web.AppRunner(app, access_log=None)
+    await runner.setup()
+    port = int(config["port"])
+    try:
+        await web.TCPSite(runner, "127.0.0.1", port).start()
+    except OSError:
+        await runner.cleanup()
+        sys.exit("  Programmet verkar redan vara igång (porten är upptagen).")
+    pc.keep_awake()
+    print("\n  FJÄRRSTYR är igång. Låt fönstret vara öppet, minimera det gärna.\n")
+    show_code(auth.code)
+    try:
+        await follow_tailscale(app, runner, port)
+    finally:
+        await runner.cleanup()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--glom-alla", action="store_true", help="koppla bort alla mobiler")
+    args = parser.parse_args()
+    data = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Fjarrstyr"
+    data.mkdir(parents=True, exist_ok=True)
+    devices = data / "mobiler.json"
+    if args.glom_alla:
+        devices.unlink(missing_ok=True)
+        print("  Alla mobiler är bortkopplade.")
+        return
+    try:
+        config = load_config(HERE / "config.json")
+    except ValueError as e:
+        sys.exit(f"  Det är ett fel i config.json: {e}")
+    import windows
+    windows.init()
+    try:
+        asyncio.run(serve(windows, config, devices))
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

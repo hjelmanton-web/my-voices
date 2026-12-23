@@ -1,0 +1,279 @@
+'use strict';
+const $ = (id) => document.getElementById(id);
+const canvas = $('screen'), ctx = canvas.getContext('2d');
+
+let ws = null, retry = 0, retryTimer = 0;
+let frame = null;                          // latest picture of the PC screen
+let cursor = null;                         // mouse pointer, 0..1
+let view = { zoom: 1, x: 0, y: 0 };        // x, y: pan in CSS pixels from centred
+let quality = localStorage.getItem('quality') || 'mid';
+const mods = new Set();
+
+// ---------- connection ----------
+function send(m) {
+  if (ws && ws.readyState === 1) { ws.send(JSON.stringify(m)); return true; }
+  return false;
+}
+function status(text) { $('status').textContent = text; $('status').hidden = !text; }
+
+async function start() {
+  clearTimeout(retryTimer);
+  if (ws) return;
+  let res;
+  try { res = await fetch('/api/me'); } catch { return again(); }
+  if (res.status === 401) { $('app').hidden = true; $('pair').hidden = false; return; }
+  if (!res.ok) return again();
+  if (ws) return;
+  showPrograms((await res.json()).program);
+  $('pair').hidden = true; $('app').hidden = false;
+  connect();
+}
+function again() {
+  $('pair').hidden = true; $('app').hidden = false;
+  status('Når inte datorn. Kolla att den är på och att Tailscale är igång i mobilen. Försöker igen…');
+  clearTimeout(retryTimer);
+  retryTimer = setTimeout(start, Math.min(10000, 1000 * 2 ** retry++));
+}
+function connect() {
+  status('Ansluter…');
+  const sock = ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+  sock.binaryType = 'blob';
+  sock.onopen = () => { retry = 0; send({ t: 'quality', value: quality }); };
+  sock.onmessage = async (e) => {
+    if (typeof e.data === 'string') return onInfo(JSON.parse(e.data));
+    try {
+      const next = await decode(e.data);
+      if (frame && frame.close) frame.close();
+      frame = next; status(''); draw();
+    } finally { if (sock === ws) send({ t: 'ack' }); }
+  };
+  sock.onclose = () => { if (sock === ws) { ws = null; if (!document.hidden) again(); } };
+}
+function decode(blob) {
+  if (window.createImageBitmap) return createImageBitmap(new Blob([blob], { type: 'image/jpeg' }));
+  return new Promise((ok, fail) => {
+    const img = new Image(), url = URL.createObjectURL(blob);
+    img.onload = () => { URL.revokeObjectURL(url); ok(img); };
+    img.onerror = fail; img.src = url;
+  });
+}
+function onInfo(m) {
+  if (m.t === 'cursor') { cursor = m; draw(); }
+  if (m.t === 'error') { status(m.text); setTimeout(() => status(''), 3000); }
+  if (m.t === 'state') {
+    status(m.locked ? 'Datorn är låst eller visar en säkerhetsfråga. Det går inte att styra härifrån, den måste låsas upp på plats.' : '');
+    $('monitorBox').hidden = m.monitors < 2;
+    $('monitors').replaceChildren(...Array.from({ length: m.monitors }, (_, i) =>
+      button(`Skärm ${i + 1}`, () => { resetView(); send({ t: 'monitor', i }); }, i === m.monitor)));
+  }
+}
+document.addEventListener('visibilitychange', () => {
+  // Close when the app is in the background, so it uses no mobile data.
+  if (document.hidden) { clearTimeout(retryTimer); if (ws) { const s = ws; ws = null; s.close(); } }
+  else { retry = 0; start(); }
+});
+
+// ---------- drawing ----------
+function rect() {
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (!frame) return null;
+  const s = Math.min(w / frame.width, h / frame.height) * view.zoom;
+  const fw = frame.width * s, fh = frame.height * s;
+  // Keep the picture inside the view: no panning past its edges.
+  const mx = Math.max(0, (fw - w) / 2), my = Math.max(0, (fh - h) / 2);
+  view.x = Math.min(mx, Math.max(-mx, view.x));
+  view.y = Math.min(my, Math.max(-my, view.y));
+  return { x: (w - fw) / 2 + view.x, y: (h - fh) / 2 + view.y, w: fw, h: fh };
+}
+let queued = false;
+function draw() { if (!queued) { queued = true; requestAnimationFrame(paint); } }
+function paint() {
+  queued = false;
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.round(canvas.clientWidth * dpr), h = Math.round(canvas.clientHeight * dpr);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const r = rect();
+  if (!r) return;
+  ctx.drawImage(frame, r.x, r.y, r.w, r.h);
+  if (cursor && cursor.x >= 0 && cursor.x <= 1 && cursor.y >= 0 && cursor.y <= 1) {
+    ctx.save();
+    ctx.translate(r.x + cursor.x * r.w, r.y + cursor.y * r.h);
+    ctx.beginPath();
+    [[0, 0], [0, 17], [4, 13], [7, 19], [10, 18], [7, 12], [12, 12]].forEach(([x, y]) => ctx.lineTo(x, y));
+    ctx.closePath();
+    ctx.fillStyle = '#fff'; ctx.strokeStyle = '#000'; ctx.lineWidth = 1.5;
+    ctx.fill(); ctx.stroke(); ctx.restore();
+  }
+  $('fit').hidden = view.zoom === 1;
+}
+function resetView() { view = { zoom: 1, x: 0, y: 0 }; draw(); }
+$('fit').onclick = resetView;
+
+// ---------- touch ----------
+const HOLD_MS = 450, SLOP = 10;
+const fingers = new Map();
+let g = null;             // current gesture
+let lastTap = null;
+
+function toPc(p, clamp) {
+  const r = rect();
+  if (!r) return null;
+  const x = (p.x - r.x) / r.w, y = (p.y - r.y) / r.h;
+  if (!clamp && (x < 0 || x > 1 || y < 0 || y > 1)) return null;
+  return { x: Math.min(1, Math.max(0, x)), y: Math.min(1, Math.max(0, y)) };
+}
+function at(e) { const b = canvas.getBoundingClientRect(); return { x: e.clientX - b.left, y: e.clientY - b.top }; }
+function spread() {
+  const [a, b] = [...fingers.values()];
+  return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+}
+
+canvas.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  document.activeElement.blur();
+  try { canvas.setPointerCapture(e.pointerId); } catch { /* finger already lifted */ }
+  fingers.set(e.pointerId, at(e));
+  if (fingers.size === 1) {
+    const p = at(e), me = g = { mode: 'tap', start: p, last: p, pc: toPc(p), sx: 0, sy: 0 };
+    if (!me.pc) me.mode = 'none';
+    me.timer = setTimeout(() => {
+      if (g === me && me.mode === 'tap') { me.mode = 'hold'; if (navigator.vibrate) navigator.vibrate(15); }
+    }, HOLD_MS);
+  } else if (fingers.size === 2) {
+    clearTimeout(g.timer);
+    if (g.mode === 'drag') send({ t: 'up' });
+    g = { mode: 'pinch', from: spread(), view: { ...view } };
+  }
+});
+canvas.addEventListener('pointermove', (e) => {
+  if (!fingers.has(e.pointerId) || !g) return;
+  const p = at(e);
+  fingers.set(e.pointerId, p);
+  if (g.mode === 'pinch') {
+    if (fingers.size !== 2) return;
+    const s = spread(), zoom = Math.min(8, Math.max(1, g.view.zoom * s.d / g.from.d)), k = zoom / g.view.zoom;
+    const cx = canvas.clientWidth / 2, cy = canvas.clientHeight / 2;
+    // The point between the fingers stays between the fingers.
+    view = { zoom, x: s.x - cx - (g.from.x - cx - g.view.x) * k, y: s.y - cy - (g.from.y - cy - g.view.y) * k };
+    return draw();
+  }
+  const moved = Math.hypot(p.x - g.start.x, p.y - g.start.y) > SLOP;
+  if (g.mode === 'tap' && moved) { clearTimeout(g.timer); g.mode = 'scroll'; }
+  if (g.mode === 'hold' && moved) { g.mode = 'drag'; send({ t: 'down', ...g.pc }); }
+  if (g.mode === 'scroll') { g.sx += p.x - g.last.x; g.sy += p.y - g.last.y; later(); }
+  if (g.mode === 'drag') { g.to = toPc(p, true); later(); }
+  g.last = p;
+});
+// At most one movement message per picture on the phone.
+let waiting = false;
+function later() { if (!waiting) { waiting = true; requestAnimationFrame(() => { waiting = false; flush(); }); } }
+function flush() {
+  if (!g) return;
+  if (g.mode === 'scroll') {
+    const dx = Math.round(-g.sx * 3), dy = Math.round(g.sy * 3);
+    if (dx || dy) { g.sx = g.sy = 0; send({ t: 'scroll', ...g.pc, dx, dy }); }
+  }
+  if (g.mode === 'drag' && g.to) { send({ t: 'move', ...g.to }); g.to = null; }
+}
+function lift(e) {
+  if (!fingers.delete(e.pointerId) || !g) return;
+  const cancelled = e.type === 'pointercancel';
+  clearTimeout(g.timer);
+  flush();
+  if (g.mode === 'drag') send({ t: 'up' });
+  if (!cancelled && g.mode === 'hold') send({ t: 'click', button: 'right', ...g.pc });
+  if (!cancelled && g.mode === 'tap') {
+    // Fingers never hit the same spot twice, but Windows wants that for a double click.
+    const now = performance.now();
+    const twice = lastTap && now - lastTap.time < 400 &&
+      Math.hypot(lastTap.p.x - g.start.x, lastTap.p.y - g.start.y) < 30;
+    const pc = twice ? lastTap.pc : g.pc;
+    lastTap = twice ? null : { time: now, p: g.start, pc };
+    send({ t: 'click', button: 'left', ...pc });
+  }
+  g = fingers.size ? { mode: 'none' } : null;
+}
+canvas.addEventListener('pointerup', lift);
+canvas.addEventListener('pointercancel', lift);
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+// ---------- keyboard and buttons ----------
+function button(text, onclick, pressed) {
+  const b = document.createElement('button');
+  b.textContent = text; b.onclick = onclick;
+  if (pressed !== undefined) b.setAttribute('aria-pressed', pressed);
+  return b;
+}
+function clearMods() {
+  mods.clear();
+  document.querySelectorAll('[data-mod]').forEach((b) => b.setAttribute('aria-pressed', 'false'));
+}
+document.querySelectorAll('[data-mod]').forEach((b) => b.onclick = () => {
+  const m = b.dataset.mod;
+  if (mods.has(m)) mods.delete(m); else mods.add(m);
+  b.setAttribute('aria-pressed', mods.has(m));
+});
+document.querySelectorAll('[data-key]').forEach((b) => b.onclick = () => {
+  const fixed = b.dataset.mods ? b.dataset.mods.split(' ') : [...mods];
+  send({ t: 'key', key: b.dataset.key, mods: fixed });
+  clearMods();
+});
+$('textForm').onsubmit = (e) => {
+  e.preventDefault();
+  const text = $('text').value;
+  if (!text) return;
+  // With Ctrl, Alt or Win pressed, one character is a shortcut such as Ctrl+S.
+  const ok = mods.size && [...text].length === 1
+    ? send({ t: 'key', key: text.toLowerCase(), mods: [...mods] })
+    : send({ t: 'text', text });
+  if (ok) { $('text').value = ''; clearMods(); }
+};
+function showPrograms(names) {
+  $('programs').replaceChildren(...names.map((n, i) => button(n, () => send({ t: 'launch', i }))));
+}
+$('lock').onclick = () => {
+  if (confirm('Lås datorn? Du kan inte låsa upp den från mobilen, bara på plats.')) send({ t: 'lock' });
+};
+function showQuality() {
+  document.querySelectorAll('[data-quality]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.quality === quality));
+}
+document.querySelectorAll('[data-quality]').forEach((b) => b.onclick = () => {
+  quality = b.dataset.quality; localStorage.setItem('quality', quality);
+  showQuality(); send({ t: 'quality', value: quality });
+});
+document.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => {
+  // Pressing the open tab again hides it, for more room for the picture.
+  const open = b.getAttribute('aria-pressed') !== 'true';
+  document.querySelectorAll('[data-tab]').forEach((o) => {
+    const on = o === b && open;
+    o.setAttribute('aria-pressed', on); $('p-' + o.dataset.tab).hidden = !on;
+  });
+});
+
+// ---------- pairing ----------
+$('pairForm').onsubmit = async (e) => {
+  e.preventDefault();
+  $('pairMsg').textContent = '';
+  try {
+    const res = await fetch('/api/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: $('code').value }) });
+    if (res.ok) { $('code').value = ''; return start(); }
+    const { wait } = await res.json();
+    $('pairMsg').textContent = wait
+      ? `För många försök. Vänta ${wait} sekunder och använd den nya koden på datorn.`
+      : 'Fel kod. Kolla den senaste koden i fönstret på datorn.';
+  } catch { $('pairMsg').textContent = 'Når inte datorn. Försök igen.'; }
+};
+
+// ---------- layout ----------
+function fitHeight() {
+  // Leaves room for the phone's own keyboard.
+  const v = window.visualViewport;
+  if (v) { document.documentElement.style.setProperty('--h', v.height + 'px'); window.scrollTo(0, 0); }
+  draw();
+}
+if (window.visualViewport) visualViewport.addEventListener('resize', fitHeight);
+new ResizeObserver(draw).observe(canvas);
+fitHeight(); showQuality(); start();
