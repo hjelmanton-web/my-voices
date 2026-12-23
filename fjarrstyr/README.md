@@ -11,16 +11,14 @@ Styr din Windows-dator från mobilen, även när du inte är hemma. Du ser skär
    - Om Windows varnar för en okänd fil: *Mer information* → *Kör ändå*.
    - Om brandväggen frågar: välj *Tillåt*.
 5. Fönstret visar en **adress** och en **kod**.
-6. **Bara för Android:** låt fönstret vara öppet och dubbelklicka på `Android-app.bat`. Första gången visas en länk: öppna den, godkänn HTTPS och gå tillbaka. Du får då en adress som börjar med `https://`, och den går att installera som en app.
-   - Datorns namn i Tailscale hamnar då i en offentlig lista över certifikat. Ingen kommer åt datorn genom den, men om namnet innehåller något privat kan du först byta det på [login.tailscale.com](https://login.tailscale.com/admin/machines).
 
 ## På mobilen
 
 **Android**
 
-1. Öppna `https://`-adressen i Chrome. Första gången kan det ta upp till en minut.
-2. Välj *⋮ → Installera app* (eller *Lägg till på startskärmen → Installera*).
-3. Öppna Fjärrstyr bland dina appar och skriv in koden. Det behövs bara en gång.
+1. Hämta [Fjarrstyr.apk](https://github.com/hjelmanton-web/my-voices/raw/ccr-ed8e48cf-f4a35s/fjarrstyr/Fjarrstyr.apk) i Chrome och öppna filen. Android frågar om Chrome får installera appar: tillåt det, och stäng gärna av det efteråt. Det här går att göra innan datorn är klar.
+2. Öppna Fjärrstyr och skriv adressen från datorn, till exempel `100.x.y.z`. Du kan hoppa över `http://` och `:8765`.
+3. Skriv in koden. Det behövs bara en gång.
 
 **iPhone**
 
@@ -50,13 +48,17 @@ Testa sedan med wifi avstängt i mobilen, så vet du att det fungerar hemifrån.
 - En kopplad mobil kan göra allt du kan göra på datorn. Ha skärmlås på mobilen.
 - **Tappat mobilen?** Ta bort den på [login.tailscale.com](https://login.tailscale.com/admin/machines), och kör `Koppla-bort-alla-mobiler.bat` på datorn.
 
+## Utan APK-filen (Android)
+
+Du kan i stället installera webbsidan som app från Chrome. Kör då `Android-app.bat` på datorn, godkänn länken och öppna `https://`-adressen i mobilen. Datorns namn i Tailscale hamnar i en offentlig lista över certifikat, så byt först namnet på [login.tailscale.com](https://login.tailscale.com/admin/machines) om det innehåller något privat.
+
 ## Egna programknappar
 
 Efter första starten finns `config.json` i mappen. Öppna den i Anteckningar och ändra listan `program`. `oppna` kan vara en webbadress, ett program eller en fil. Skriv `\\` i stället för `\` i sökvägar. Starta sedan om Fjärrstyr.
 
 ## För utvecklare
 
-`server.py` är webbservern, `auth.py` sköter kopplingen, `windows.py` allt som rör Windows och `web/` är mobilappen.
+`server.py` är webbservern, `auth.py` sköter kopplingen, `windows.py` allt som rör Windows och `web/` är mobilappen. `android/` är Android-appen, som visar `web/` från datorn. Den byggs med `android/build.sh`.
 
     pip install -r requirements.txt pytest pytest-aiohttp
     pytest -o asyncio_mode=auto tests
