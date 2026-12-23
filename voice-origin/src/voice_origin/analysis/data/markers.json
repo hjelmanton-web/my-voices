@@ -1,0 +1,97 @@
+{
+  "_about": "Words, expressions and sentence patterns with a regional flavour. 'match' lists phrases (whole words, case-insensitive) or, when 'regex' is true, regular expressions. 'places' maps a country code, or 'CODE/Region', to a hand-set likelihood ratio: 4 means roughly four times as likely to be heard from someone from there as from elsewhere. Ratios are deliberately modest: people move, travel and copy what they hear online.",
+  "en": [
+    {"kind": "vocabulary", "match": ["wee"], "places": {"GB/Scotland": 6, "GB/Northern Ireland": 6, "IE": 1.5, "NZ": 1.5}, "note": "“wee” for small"},
+    {"kind": "vocabulary", "match": ["bairn", "bairns"], "places": {"GB/Scotland": 6, "GB/Northern England": 3}},
+    {"kind": "vocabulary", "match": ["outwith", "dreich", "och", "gonnae", "cannae", "dinnae", "didnae"], "places": {"GB/Scotland": 8}},
+    {"kind": "vocabulary", "match": ["nowt", "owt", "summat"], "places": {"GB/Northern England": 6, "GB/Midlands": 3}},
+    {"kind": "expression", "match": ["ey up", "ay up"], "places": {"GB/Northern England": 5, "GB/Midlands": 5}},
+    {"kind": "vocabulary", "match": ["cwtch", "butty bach"], "places": {"GB/Wales": 8}},
+    {"kind": "expression", "match": ["now in a minute"], "places": {"GB/Wales": 6}},
+    {"kind": "expression", "match": ["innit"], "places": {"GB/Southern England": 4, "GB/Midlands": 3, "GB": 1.5}},
+    {"kind": "vocabulary", "match": ["quid", "bloke", "blokes", "knackered", "telly", "gutted", "fortnight", "skint", "dodgy"], "places": {"GB": 3, "IE": 2, "AU": 2, "NZ": 2}},
+    {"kind": "vocabulary", "match": ["craic", "culchie", "gaff", "yoke"], "places": {"IE": 6, "GB/Northern Ireland": 4}},
+    {"kind": "expression", "match": ["yer man", "your man there", "giving out to", "what's the story"], "places": {"IE": 5, "GB/Northern Ireland": 2}},
+    {"kind": "grammar", "match": ["\\b(i'm|i am|he's|she's|we're|they're) (only |just )?after \\w+ing\\b"], "regex": true, "places": {"IE": 7, "GB/Northern Ireland": 2}, "note": "the Irish “after” perfect (“I'm after losing it”)"},
+    {"kind": "grammar", "match": ["\\bneeds? (washed|cleaned|fixed|done|painted|replaced)\\b"], "regex": true, "places": {"GB/Scotland": 4, "GB/Northern Ireland": 4, "US/Midwest": 2, "US/Northeast": 1.5}, "note": "“needs washed” without “to be”"},
+    {"kind": "grammar", "match": ["\\b(might|may) (could|can|should)\\b"], "regex": true, "places": {"US/South": 6}, "note": "double modal (“might could”)"},
+    {"kind": "expression", "match": ["y'all", "yall"], "places": {"US/South": 3, "US": 2}},
+    {"kind": "expression", "match": ["fixing to", "fixin to", "fixin' to"], "places": {"US/South": 7}},
+    {"kind": "expression", "match": ["hella"], "places": {"US/West": 4, "US": 1.5}},
+    {"kind": "expression", "match": ["wicked good", "wicked cool", "wicked smart"], "places": {"US/Northeast": 5}},
+    {"kind": "vocabulary", "match": ["sidewalk", "freeway", "gas station", "zip code", "fall semester", "middle school", "faucet"], "places": {"US": 2.5, "CA": 1.8}},
+    {"kind": "vocabulary", "match": ["toque", "loonie", "toonie", "double double"], "places": {"CA": 8}},
+    {"kind": "vocabulary", "match": ["washroom", "washrooms"], "places": {"CA": 3, "PH": 1.5}},
+    {"kind": "vocabulary", "match": ["arvo", "servo", "maccas", "bottle-o", "bottle o", "ute"], "places": {"AU": 7, "NZ": 2}},
+    {"kind": "expression", "match": ["heaps of", "no worries mate", "yeah nah", "nah yeah"], "places": {"AU": 3, "NZ": 3}},
+    {"kind": "vocabulary", "match": ["jandals", "chur", "tramping", "sweet as", "whanau"], "places": {"NZ": 6}},
+    {"kind": "vocabulary", "match": ["braai", "bakkie", "lekker", "eish", "howzit"], "places": {"ZA": 7}},
+    {"kind": "vocabulary", "match": ["lakh", "lakhs", "crore", "crores", "yaar", "batchmate", "prepone"], "places": {"IN": 7, "PK": 4, "LK": 2}},
+    {"kind": "expression", "match": ["do the needful", "out of station", "passed out of college"], "places": {"IN": 5, "PK": 3, "LK": 2}},
+    {"kind": "grammar", "match": ["\\b(am|is|are|was|were) (knowing|having a doubt|understanding|wanting|liking)\\b"], "regex": true, "places": {"IN": 3, "PK": 3, "LK": 2}, "note": "state verbs in the -ing form (“I am knowing”)"},
+    {"kind": "expression", "match": ["lah", "leh", "lor", "can or not", "kiasu"], "places": {"SG": 7, "MY": 6}},
+    {"kind": "vocabulary", "match": ["comfort room", "kuya", "tita"], "places": {"PH": 6}},
+    {"kind": "vocabulary", "match": ["abeg", "oga", "wahala", "jollof"], "places": {"NG": 7}},
+    {"kind": "expression", "match": ["wagwan", "pickney", "irie"], "places": {"JM": 5, "GB/Southern England": 2}},
+    {"kind": "grammar", "match": ["\\b(have|has|am|is|are) (been )?\\w+(ing)? (here )?since (two|three|four|five|six|ten|many|\\d+) (years|months|weeks|days)\\b"], "regex": true, "places": {"DE": 2.5, "FR": 2.5, "IT": 2, "ES": 2, "IN": 2, "PL": 1.8, "AT": 2.5}, "note": "“since two years” for “for two years”"}
+  ],
+  "sv": [
+    {"kind": "vocabulary", "match": ["påg", "pågen", "pågar", "tös", "tösen", "tösabit", "rullebör", "fubbick", "mög", "ålahue", "pantoffel", "pantofflor", "pickepaj"], "places": {"SE/Skåne and the south": 7}},
+    {"kind": "expression", "match": ["hutta dig", "det är träligt", "va träligt", "träligt"], "places": {"SE/Skåne and the south": 4}},
+    {"kind": "expression", "match": ["gött", "gött mos", "götta", "la gött"], "places": {"SE/Gothenburg and the west": 4}},
+    {"kind": "expression", "match": ["änna", "tjena mors", "tjöta", "tjötar", "böla", "rälig", "räligt", "bamba"], "places": {"SE/Gothenburg and the west": 5}},
+    {"kind": "expression", "match": ["he dit", "he in", "he upp", "he på", "fara iväg å", "jo men nog"], "places": {"SE/Norrland": 6, "FI": 2}, "note": "“he” for put, as in Norrland"},
+    {"kind": "grammar", "match": ["int"], "places": {"SE/Norrland": 4, "FI": 3}, "note": "“int” for “inte”"},
+    {"kind": "vocabulary", "match": ["bärs", "bira", "bläcka", "stekare"], "places": {"SE/Stockholm and central Sweden": 1.8}},
+    {"kind": "vocabulary", "match": ["sork", "sorkar", "russ", "raukar"], "places": {"SE/Gotland": 5}},
+    {"kind": "vocabulary", "match": ["kiva", "roskis", "halare", "hoppeligen", "håsa", "tråtta", "rådda", "söndra", "egnahemshus"], "places": {"FI": 6}},
+    {"kind": "expression", "match": ["ska vi fara", "far till butiken", "på busstoppen"], "places": {"FI": 3, "SE/Norrland": 3}}
+  ],
+  "es": [
+    {"kind": "grammar", "match": ["\\bvosotr[oa]s\\b", "\\bos (lo|la|voy|he|digo|cuento)\\b", "\\b(?!dieciséis|veintiséis)\\w{2,}(áis|éis)\\b"], "regex": true, "places": {"ES": 9}, "note": "“vosotros” forms"},
+    {"kind": "grammar", "match": ["\\bvos (sos|ten[eé]s|quer[eé]s|pod[eé]s|sab[eé]s|dec[ií]s)\\b", "\\b(tenés|querés|podés|sabés|sos vos|fijate|mirá vos)\\b"], "regex": true, "places": {"AR": 7, "UY": 6, "CO": 1.5}, "note": "“vos” with its own verb forms"},
+    {"kind": "vocabulary", "match": ["ordenador", "vale", "tío", "tía", "móvil", "mola", "guay", "coger el", "chaval", "curro"], "places": {"ES": 4}},
+    {"kind": "expression", "match": ["güey", "wey", "órale", "ándale", "chido", "no manches", "qué padre", "neta"], "places": {"MX": 7}},
+    {"kind": "expression", "match": ["ahorita"], "places": {"MX": 3, "CO": 2, "VE": 2, "EC": 2}},
+    {"kind": "expression", "match": ["che", "boludo", "boluda", "pibe", "laburo", "re bueno", "quilombo"], "places": {"AR": 7, "UY": 4}},
+    {"kind": "expression", "match": ["parce", "parcero", "bacano", "qué pena con usted", "juicioso"], "places": {"CO": 7}},
+    {"kind": "expression", "match": ["chamo", "chama", "arrecho", "chévere pana"], "places": {"VE": 7}},
+    {"kind": "expression", "match": ["cachai", "weón", "huevón", "po", "al tiro", "fome", "polola", "pololo"], "places": {"CL": 7}},
+    {"kind": "expression", "match": ["asere", "qué bolá", "guagua"], "places": {"CU": 5, "DO": 2, "PR": 2, "ES/Southern Spain and the Canaries": 1.5}},
+    {"kind": "expression", "match": ["jato", "chamba", "al toque"], "places": {"PE": 4, "MX": 1.5}}
+  ],
+  "de": [
+    {"kind": "expression", "match": ["moin", "moin moin", "schnacken", "büschen", "plietsch"], "places": {"DE/Northern Germany": 5}},
+    {"kind": "expression", "match": ["servus", "bisserl", "a bisserl", "fei", "pfiat di", "grüß gott"], "places": {"DE/Bavaria": 4, "AT": 4}},
+    {"kind": "vocabulary", "match": ["jänner", "heuer", "paradeiser", "leiwand", "oida", "sackerl", "erdäpfel", "topfen"], "places": {"AT": 6, "DE/Bavaria": 1.8}},
+    {"kind": "vocabulary", "match": ["grüezi", "velo", "natel", "znüni", "parkieren", "poulet", "merci vielmal"], "places": {"CH": 8}},
+    {"kind": "expression", "match": ["icke", "dit", "kiez", "jibt", "jut"], "places": {"DE/Berlin and the east": 5}},
+    {"kind": "expression", "match": ["jeck", "kölle", "alaaf", "büdchen", "dat", "wat"], "places": {"DE/Rhineland and the west": 4, "DE/Northern Germany": 1.8}},
+    {"kind": "expression", "match": ["bissle", "a bissle", "schaffe", "gell", "viertele"], "places": {"DE/Baden-Württemberg": 4}},
+    {"kind": "grammar", "match": ["\\b(bin|bist|ist|sind|seid|war) (\\w+ ){0,4}(gestanden|gesessen|gelegen)\\b"], "regex": true, "places": {"AT": 3, "CH": 3, "DE/Bavaria": 3, "DE/Baden-Württemberg": 2.5}, "note": "southern perfect with “sein” (“ich bin gestanden”)"}
+  ],
+  "fr": [
+    {"kind": "vocabulary", "match": ["septante", "nonante"], "places": {"BE": 8, "CH": 8}},
+    {"kind": "vocabulary", "match": ["huitante", "natel", "panosse"], "places": {"CH": 9}},
+    {"kind": "vocabulary", "match": ["savoir venir", "gsm", "une fois", "drache"], "places": {"BE": 3}},
+    {"kind": "vocabulary", "match": ["dépanneur", "magasiner", "chum", "présentement", "fin de semaine", "courriel", "tuque"], "places": {"CA/Quebec": 5}},
+    {"kind": "grammar", "match": ["\\b(c'est|tu veux|t'as|y'a|on va)[- ]tu\\b"], "regex": true, "places": {"CA/Quebec": 8}, "note": "question particle “-tu” (“c'est-tu”)"},
+    {"kind": "vocabulary", "match": ["chocolatine", "peuchère", "cagole", "fada", "boudu"], "places": {"FR/Southern France": 6}}
+  ],
+  "pt": [
+    {"kind": "vocabulary", "match": ["autocarro", "comboio", "telemóvel", "fixe", "pequeno-almoço", "pequeno almoço", "casa de banho", "miúdo"], "places": {"PT": 9}},
+    {"kind": "vocabulary", "match": ["ônibus", "trem", "celular", "café da manhã", "banheiro", "moleque"], "places": {"BR": 5}},
+    {"kind": "grammar", "match": ["\\b(estou|estás|está|estamos|estão) a \\w+(ar|er|ir)\\b"], "regex": true, "places": {"PT": 7}, "note": "“estou a fazer” progressive"},
+    {"kind": "grammar", "match": ["\\b(estou|tô|está|tá|estamos|estão|tão) \\w+(ando|endo|indo)\\b"], "regex": true, "places": {"BR": 4}, "note": "“estou fazendo” progressive"}
+  ],
+  "it": [
+    {"kind": "expression", "match": ["daje", "aò", "annamo", "mortacci"], "places": {"IT/Central Italy": 6}},
+    {"kind": "expression", "match": ["bella zio", "figa", "schiscetta", "belin", "neh", "ciò"], "places": {"IT/Northern Italy": 4}},
+    {"kind": "expression", "match": ["guagliò", "guaglione", "jamme", "uagliò", "mizzica", "minchia", "ammuninni", "compà"], "places": {"IT/Southern Italy and the islands": 5}},
+    {"kind": "grammar", "match": ["\\b(tengo|tieni|tiene) (fame|sete|sonno|freddo|caldo)\\b"], "regex": true, "places": {"IT/Southern Italy and the islands": 5}, "note": "“tenere” for “avere” (“tengo fame”)"}
+  ],
+  "nl": [
+    {"kind": "expression", "match": ["amai", "goesting", "plezant", "gsm", "zot", "allez", "ge zijt", "gij"], "places": {"BE": 7}},
+    {"kind": "expression", "match": ["doei", "lekker bezig", "pinnen"], "places": {"NL": 3}}
+  ]
+}

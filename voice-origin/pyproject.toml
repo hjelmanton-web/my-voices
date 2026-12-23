@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "voice-origin"
+version = "0.1.0"
+description = "Opt-in Discord bot that estimates, locally and with stated uncertainty, which accent region a speaker sounds like."
+readme = "README.md"
+requires-python = ">=3.10,<3.14"
+dependencies = [
+  # Pinned exactly: the voice receiver reads discord.py internals (see discord_bot/receiver.py).
+  "discord.py[voice]==2.7.1",
+  # discord.py 2.7.1 allows any davey, but davey 0.2 needs an extra call that it never makes:
+  # the encryption session then never becomes ready and no audio can be decrypted.
+  "davey>=0.1.4,<0.2",
+  "faster-whisper>=1.1,<2",
+  "torch>=2.4",
+  # transformers 5 (seen with 5.27) loads the WavLM accent model without complaint but computes
+  # different, useless scores. See FirstLanguageClassifier in analysis/acoustic.py.
+  "transformers>=4.48,<5",
+  "huggingface-hub>=0.24",
+  "safetensors>=0.4",
+  "numpy>=1.26",
+  "aiohttp>=3.9,<4",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "cryptography>=42"]
+# Only for scripts/evaluate_edacc.py
+eval = ["pyarrow>=15"]
+
+[project.scripts]
+voice-origin = "voice_origin.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"voice_origin.analysis" = ["data/*.json"]
+"voice_origin.dashboard" = ["static/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
