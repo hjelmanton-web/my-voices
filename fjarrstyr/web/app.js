@@ -69,7 +69,7 @@ function onInfo(m) {
       capture: 'Datorn svarar men skickar ingen bild just nu. Försöker igen… Orsaken står i fönstret på datorn.',
     }[m.problem] || '');
     $('monitorBox').hidden = m.monitors < 2;
-    $('monitors').replaceChildren(...Array.from({ length: m.monitors }, (_, i) =>
+    fill($('monitors'), Array.from({ length: m.monitors }, (_, i) =>
       button(`Skärm ${i + 1}`, () => { resetView(); send({ t: 'monitor', i }); }, i === m.monitor)));
   }
 }
@@ -206,6 +206,7 @@ canvas.addEventListener('pointercancel', lift);
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
 // ---------- keyboard and buttons ----------
+function fill(box, buttons) { box.textContent = ''; box.append(...buttons); }
 function button(text, onclick, pressed) {
   const b = document.createElement('button');
   b.textContent = text; b.onclick = onclick;
@@ -237,7 +238,7 @@ $('textForm').onsubmit = (e) => {
   if (ok) { $('text').value = ''; clearMods(); }
 };
 function showPrograms(names) {
-  $('programs').replaceChildren(...names.map((n, i) => button(n, () => send({ t: 'launch', i }))));
+  fill($('programs'), names.map((n, i) => button(n, () => send({ t: 'launch', i }))));
 }
 $('lock').onclick = () => {
   if (confirm('Lås datorn? Du kan inte låsa upp den från mobilen, bara på plats.')) send({ t: 'lock' });
