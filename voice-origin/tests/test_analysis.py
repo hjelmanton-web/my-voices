@@ -107,6 +107,13 @@ def test_mixed_or_scarce_pronunciation_is_not_reported():
     assert [o for o in a.observations() if "coda_r" in o.key or ":th:" in o.key] == []
 
 
+def test_scottish_vowels():
+    a = PronunciationAnalyzer()
+    say(a, "en", *[("home", "h oː m"), ("go", "ɡ oː"), ("know", "n oʊ")] * 3)
+    say(a, "en", *[("last", "l æ s t"), ("glass", "ɡ l a s")] * 3)
+    assert {"en:goat:pure", "en:bath:short"} <= {o.key for o in a.observations()}
+
+
 def test_linking_r_does_not_count():
     a = PronunciationAnalyzer()
     say(a, "en", ("far", "f ɑː ɹ"), ("away", "ə w eɪ"))

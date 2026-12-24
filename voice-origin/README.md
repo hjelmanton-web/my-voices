@@ -152,7 +152,10 @@ voice-origin file recording.wav
 
 - **Region** always answers "which part of Britain, *if* they are British?". It does so for foreign
   speakers too, where the answer means little, so read it together with the country.
-- **Country** is nudged slightly towards the United Kingdom.
+- **Country** is nudged slightly towards the United Kingdom and Ireland.
+
+Speech also counts as English unless Whisper is at least 90% sure of another language. Without this, it
+sometimes takes Scottish English for Welsh.
 
 Set `FOCUS_COUNTRY=none` to treat all countries alike.
 
@@ -259,9 +262,16 @@ always at under 40% confidence.
 
 This measures the accent models alone. Regional words and pronunciation findings add to that in
 longer conversations, but their weights are set by hand and their effect on the result was not measured.
-I did check the English pronunciation rules on 55 of the speakers. Only the r rule had enough words to
-judge: the recogniser heard the r in "car" 58% of the time from Americans, 59% from Irish and 18% from
-southern English speakers, so it separates groups but not single words. Regions outside
+I did check the English pronunciation rules one by one, on 188 British and Irish readers, and kept those
+that separate regions:
+
+| Heard in | Southern England | Northern England | Wales | Scotland |
+|---|---|---|---|---|
+| long "ah" in *last*, *ask* | 94% | 36% | 74% | 24% |
+| steady "oh" in *home*, *go* | 0% | 0% | 12% | 58% |
+
+The r in *car* turned out to be a weak clue, and the northern vowel in *cup* cannot be heard by the
+phoneme model at all. Regions outside
 Britain and Ireland were not measured at all, for lack of recordings with known regions.
 
 Two footnotes: EdAcc records first language, not country, so Spanish and Catalan speakers were counted as

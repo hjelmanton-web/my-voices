@@ -96,3 +96,23 @@ def test_load_wav(tmp_path):
         f.setnchannels(2), f.setsampwidth(2), f.setframerate(44100)
         f.writeframes(np.repeat((tone(1, 44100) * 32767).astype("<i2"), 2).tobytes())
     assert len(load_wav(path)) == pytest.approx(16000, abs=1)
+
+
+def test_doubtful_language_falls_back_to_the_expected_one():
+    from types import SimpleNamespace
+
+    from voice_origin.speech.transcriber import Transcriber
+
+    def heard_as(language, probability):
+        def transcribe(audio, language=None, **_):
+            detected = SimpleNamespace(language=language or found[0], language_probability=1 if language else found[1])
+            return iter(()), detected
+
+        found = (language, probability)
+        transcriber = Transcriber.__new__(Transcriber)
+        transcriber._model = SimpleNamespace(transcribe=transcribe)
+        transcriber._language, transcriber._expected = None, "en"
+        return transcriber.transcribe(np.zeros(16000)).language
+
+    assert heard_as("cy", 0.55) == "en"  # Scottish English, as Whisper really heard it
+    assert heard_as("cy", 0.97) == "cy"

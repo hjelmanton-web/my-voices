@@ -34,7 +34,8 @@ class Models:
 
     def __init__(self, settings: Settings) -> None:
         device = pick_device(settings.device)
-        self.transcriber = Transcriber(settings.whisper_model, device, settings.language)
+        expected = "en" if settings.focus_country == "GB" else None
+        self.transcriber = Transcriber(settings.whisper_model, device, settings.language, expected)
         self.phonemes = PhonemeRecognizer(device) if settings.enable_phonemes else None
         self.acoustic = AcousticModels(device) if settings.enable_accent_models else None
         self.lexical = LexicalAnalyzer()

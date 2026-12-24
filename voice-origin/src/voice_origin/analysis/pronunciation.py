@@ -116,6 +116,21 @@ _BATH_WORDS = frozenset(
 )
 
 
+def _goat_vowel(word: str, phones: list[str], _following: str) -> str | None:
+    if word not in _GOAT_WORDS:
+        return None
+    vowel = next((p for p in phones if is_vowel(p)), "")
+    if vowel.startswith(("oʊ", "əʊ", "ou")):
+        return "gliding"
+    return "pure" if vowel.startswith(("oː", "ɔː", "o")) else None
+
+
+_GOAT_WORDS = frozenset(
+    "home know go goes no so boat road close phone those both most alone stone hope show snow own over open "
+    "cold old told only slow".split()
+)
+
+
 def _r_quality(word: str, phones: list[str], _following: str) -> str | None:
     if not re.match(r"r[aeiouy]", word) or not phones:
         return None
@@ -177,21 +192,23 @@ def _de_ig(word: str, phones: list[str], _following: str) -> str | None:
     return "ik" if last.startswith(("k", "ɡ", "g")) else None
 
 
-# Shares for coda_r come from 55 EdAcc speakers. The recogniser misses many r's: it heard 50-60% of
-# them from American, Irish and Scottish speakers and 18% from Southern British ones.
+# The English shares and ratios were set after listening to 188 British and Irish readers (OpenSLR 83,
+# VCTK) and 55 EdAcc speakers. What the recogniser got wrong there matters as much as the accents:
+#   - r after vowels is noisy. Three quarters "kept" occurred for 57% of Irish, 25% of Scottish and 6% of
+#     southern English readers; mostly "dropped" was as common in Scotland as in England.
+#   - It writes s for th in "think" even for southern English readers, so that is not a rule.
+#   - It writes the same vowel for a northern and a southern "cup", so that is not a rule either.
 RULES: tuple[Rule, ...] = (
     Rule("coda_r", "en", _coda_r, 12, (
-        Outcome("kept", 0.6, "pronounces r after vowels (“car”, “hard”)",
+        Outcome("kept", 0.75, "pronounces r after vowels (“car”, “hard”)",
                 {"US": 2.2, "CA": 2.2, "IE": 2.2, "GB/Scotland": 2.2, "GB/Northern Ireland": 2.2}),
-        Outcome("dropped", 0.75, "drops r after vowels (“car” → “cah”)",
-                {"GB/Southern England": 2.2, "GB/Midlands": 2.2, "GB/Northern England": 2.2, "GB/Wales": 2.0,
-                 "AU": 2.2, "NZ": 2.2, "ZA": 2.0, "NG": 2.0, "JM": 1.6, "SG": 1.6, "MY": 1.6, "HK": 1.6}),
+        Outcome("dropped", 0.8, "drops r after vowels (“car” → “cah”)",
+                {"GB/Southern England": 1.4, "GB/Midlands": 1.4, "GB/Northern England": 1.4, "GB/Wales": 1.4,
+                 "AU": 1.4, "NZ": 1.4, "ZA": 1.4, "NG": 1.4, "JM": 1.4, "US": 0.7, "CA": 0.7, "IE": 0.7}),
     )),
     Rule("th", "en", _voiceless_th, 5, (
         Outcome("t", 0.6, "says “think” closer to “tink”",
                 {"IE": 2.0, "IN": 2.0, "PK": 2.0, "LK": 2.0, "PH": 2.0, "NG": 2.0, "JM": 2.0, "SG": 1.6, "MY": 1.6}),
-        Outcome("s", 0.5, "says “think” closer to “sink”",
-                {"FR": 2.5, "DE": 2.0, "AT": 2.0, "CH": 2.0, "CA/Quebec": 1.6, "HU": 1.5, "PL": 1.5}),
         Outcome("f", 0.6, "says “think” closer to “fink”",
                 {"GB/Southern England": 2.2, "GB/Midlands": 1.5}),
     )),
@@ -204,10 +221,18 @@ RULES: tuple[Rule, ...] = (
         Outcome("t", 0.75, "keeps a clear t between vowels (“water”)", {"US": 0.6, "CA": 0.6, "AU": 0.8}),
     )),
     Rule("bath", "en", _bath_vowel, 5, (
-        Outcome("broad", 0.7, "long “ah” in words like “ask” and “last”",
-                {"GB/Southern England": 2.0, "ZA": 1.8, "AU": 1.6, "NZ": 1.6, "NG": 1.5, "JM": 1.5, "IN": 1.5, "US": 0.6, "CA": 0.6}),
-        Outcome("short", 0.8, "short a in words like “ask” and “last”",
-                {"US": 1.5, "CA": 1.5, "GB/Northern England": 1.5, "GB/Scotland": 1.3, "GB/Southern England": 0.5}),
+        Outcome("broad", 0.75, "long “ah” in words like “ask” and “last”",
+                {"GB/Southern England": 3.0, "GB/Wales": 2.0, "GB/Midlands": 1.3, "GB/Northern England": 0.8,
+                 "GB/Scotland": 0.4, "GB/Northern Ireland": 0.6, "ZA": 1.8, "AU": 1.6, "NZ": 1.6, "NG": 1.5, "JM": 1.5,
+                 "IN": 1.5, "US": 0.6, "CA": 0.6}),
+        Outcome("short", 0.75, "short a in words like “ask” and “last”",
+                {"US": 1.5, "CA": 1.5, "GB/Northern England": 1.5, "GB/Midlands": 1.3, "GB/Scotland": 2.0,
+                 "GB/Northern Ireland": 2.0, "GB/Wales": 0.6, "GB/Southern England": 0.25}),
+    )),
+    Rule("goat", "en", _goat_vowel, 6, (
+        Outcome("pure", 0.4, "says “home” and “go” with one steady vowel (“hohm”)",
+                {"GB/Scotland": 5.0, "GB/Wales": 1.5, "IE": 1.3, "GB/Northern England": 0.8, "GB/Southern England": 0.3,
+                 "US": 0.5, "CA": 0.5}),
     )),
     Rule("r", "en", _r_quality, 6, (
         Outcome("uvular", 0.4, "r made at the back of the mouth", {"FR": 2.5, "DE": 2.0, "BE": 1.8, "DK": 1.8}),

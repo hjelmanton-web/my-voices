@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice Origin Analyzer</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Voice Origin Analyzer</h1>
+    <p id="status" role="status">Connecting…</p>
+  </header>
+
+  <section id="empty">
+    <p id="empty-text"></p>
+    <progress id="progress" max="1" value="0" aria-label="Speech collected" hidden></progress>
+  </section>
+
+  <div id="result" hidden>
+    <section class="answers">
+      <div class="answer">
+        <h2>Country</h2>
+        <p class="name" id="country"></p>
+        <p class="confidence" id="country-confidence"></p>
+        <div class="meter"><span id="country-meter"></span></div>
+      </div>
+      <div class="answer">
+        <h2>Region</h2>
+        <p class="name" id="region"></p>
+        <p class="confidence" id="region-confidence"></p>
+        <div class="meter"><span id="region-meter"></span></div>
+      </div>
+    </section>
+    <section>
+      <h2>Evidence</h2>
+      <ul id="evidence"></ul>
+    </section>
+    <section>
+      <h2>Alternative possibilities</h2>
+      <ul id="alternatives"></ul>
+    </section>
+    <section class="notes" id="notes"></section>
+  </div>
+</main>
+</body>
+</html>
