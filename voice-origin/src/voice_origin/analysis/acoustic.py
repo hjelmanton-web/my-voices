@@ -7,7 +7,8 @@ Two architectures are implemented:
 * `FirstLanguageClassifier` - WavLM + statistics pooling + cosine head. Recognises the first
   language behind second-language English.
 
-Each `score()` returns the mean logit per label for one window. Turning logits into
+Each `score()` returns the mean logit per label for one window (GenAID's hidden layer also feeds
+the classifier for British regions in british.py). Turning logits into
 calibrated evidence is the job of `estimator.py`.
 """
 
@@ -25,6 +26,9 @@ import transformers
 from huggingface_hub import hf_hub_download
 from torch import nn
 from transformers import Wav2Vec2Config, Wav2Vec2Model, WavLMConfig, WavLMModel
+
+from .british import BritishRegions
+from .calibration import BRITISH
 
 log = logging.getLogger(__name__)
 
@@ -112,12 +116,15 @@ class VarietyClassifier:
         self.head.eval().to(device)
 
     @torch.inference_mode()
-    def score(self, audio: np.ndarray) -> np.ndarray:
+    def score(self, audio: np.ndarray, layers: tuple[int, ...] = ()) -> tuple[np.ndarray, np.ndarray]:
+        """The logits, and the given hidden layers of the encoder averaged over time and joined."""
         x = torch.from_numpy(audio).float().to(self.device)[None]
         x = F.layer_norm(x, x.shape)
-        hidden = self.encoder(x).last_hidden_state
-        hidden = F.layer_norm(hidden, hidden.shape)
-        return self.head(hidden.mean(dim=1))[0].float().cpu().numpy()
+        states = self.encoder(x, output_hidden_states=True).hidden_states
+        hidden = F.layer_norm(states[-1], states[-1].shape)
+        logits = self.head(hidden.mean(dim=1))[0]
+        features = [states[i][0].mean(dim=0).float().cpu().numpy() for i in layers]
+        return logits.float().cpu().numpy(), np.concatenate(features or [np.empty(0)])
 
 
 class FirstLanguageClassifier(nn.Module):
@@ -156,7 +163,7 @@ class FirstLanguageClassifier(nn.Module):
         self.eval().to(device)
 
     @torch.inference_mode()
-    def score(self, audio: np.ndarray) -> np.ndarray:
+    def score(self, audio: np.ndarray, layers: tuple[int, ...] = ()) -> tuple[np.ndarray, None]:
         # Trained on 4 s crops: average evenly spaced crops that cover the window about once.
         count = max(1, round(len(audio) / self.chunk))
         starts = np.linspace(0, max(0, len(audio) - self.chunk), count).astype(int)
@@ -171,7 +178,7 @@ class FirstLanguageClassifier(nn.Module):
         embedding = self.norm1(F.relu(self.affine1(stats)))
         embedding = self.norm2(F.relu(self.affine2(embedding)))
         logits = self.scale * F.linear(F.normalize(embedding), F.normalize(self.class_weight))
-        return logits.mean(0).float().cpu().numpy()
+        return logits.mean(0).float().cpu().numpy(), None
 
 
 class AcousticModels:
@@ -181,6 +188,7 @@ class AcousticModels:
         self.device = device
         self._loaded: dict[str, VarietyClassifier | FirstLanguageClassifier] = {}
         self._failed: set[str] = set()
+        self._british = BritishRegions()
 
     def score(self, audio: np.ndarray, language: str) -> dict[str, dict[str, float]]:
         """{model key: {label: logit}} for every classifier that covers `language`."""
@@ -195,7 +203,10 @@ class AcousticModels:
                 log.exception("Could not load accent model %s; continuing without it", spec.repo)
                 self._failed.add(spec.key)
                 continue
-            results[spec.key] = dict(zip(model.labels, model.score(audio).tolist(), strict=True))
+            logits, features = model.score(audio, self._british.layers)
+            results[spec.key] = dict(zip(model.labels, logits.tolist(), strict=True))
+            if spec.key == "genaid-en":
+                results[BRITISH] = self._british.score(features)
         return results
 
     def load(self, spec: ModelSpec) -> VarietyClassifier | FirstLanguageClassifier:

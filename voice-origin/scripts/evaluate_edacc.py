@@ -6,7 +6,8 @@ spontaneous speech, home microphones, compressed audio. None of the models was t
     pip install -e ".[eval]"
     python scripts/evaluate_edacc.py download            # about 7 GB
     python scripts/evaluate_edacc.py score               # hours on a laptop CPU, minutes on a GPU
-    python scripts/evaluate_edacc.py report
+    python scripts/evaluate_edacc.py report              # with the default focus on Britain
+    python scripts/evaluate_edacc.py report-world        # with FOCUS_COUNTRY=none
 
 Everything is written to ./edacc-work, which you can delete afterwards.
 """
@@ -85,7 +86,7 @@ def score() -> None:
     selected = clips()
     for number, clip in enumerate(selected, 1):
         clip["scores"] = models.score(clip.pop("audio"), "en")
-        if set(clip["scores"]) != {m.key for m in MODELS if "en" in m.languages}:
+        if not {m.key for m in MODELS if "en" in m.languages} <= set(clip["scores"]):
             raise SystemExit("An accent model could not be loaded; see the log.")
         if number % 20 == 0:
             print(f"{number}/{len(selected)} clips", flush=True)
@@ -107,7 +108,7 @@ def per_speaker(scored: list[dict]) -> list[dict]:
     return result
 
 
-def report() -> None:
+def report(focus: str | None = "GB") -> None:
     """Send the scores through the real estimator, without the word and sound evidence."""
     data = PlaceData()
     codes = {info["name"]: code for code, info in data.countries.items()}
@@ -116,7 +117,7 @@ def report() -> None:
         truth = TRUTH.get(speaker["l1"])
         if truth is None:
             continue
-        estimator = Estimator(data)
+        estimator = Estimator(data, focus)
         for _ in range(MIN_WINDOWS):
             estimator.add_window(
                 seconds=MIN_SECONDS, language="en", acoustic=speaker["scores"], lexical=[], pronunciation=[]
@@ -153,5 +154,6 @@ def report() -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("step", choices=["download", "score", "report"])
-    {"download": download, "score": score, "report": report}[parser.parse_args().step]()
+    parser.add_argument("step", choices=["download", "score", "report", "report-world"])
+    steps = {"download": download, "score": score, "report": report, "report-world": lambda: report(None)}
+    steps[parser.parse_args().step]()

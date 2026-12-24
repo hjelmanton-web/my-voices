@@ -20,6 +20,7 @@ class Settings:
     max_session_minutes: int = 60
     whisper_model: str = "small"
     language: str | None = None
+    focus_country: str | None = "GB"
     device: str = "auto"
     enable_accent_models: bool = True
     enable_phonemes: bool = True
@@ -78,6 +79,10 @@ def load_settings(env_file: Path = Path(".env"), environ: Mapping[str, str] | No
     if language and not re.fullmatch(r"[a-z]{2,3}", language):
         raise ConfigError(f"SPEECH_LANGUAGE must be a code such as en or sv, got {language!r}")
 
+    focus = text("FOCUS_COUNTRY", "GB").upper()
+    if focus not in ("GB", "NONE"):
+        raise ConfigError(f"FOCUS_COUNTRY must be GB or none, got {focus!r}")
+
     guild_id = None
     if text("DISCORD_GUILD_ID"):
         guild_id = integer("DISCORD_GUILD_ID", 0, 1, 2**64 - 1)
@@ -88,6 +93,7 @@ def load_settings(env_file: Path = Path(".env"), environ: Mapping[str, str] | No
         max_session_minutes=integer("MAX_SESSION_MINUTES", 60, 1, 24 * 60),
         whisper_model=text("WHISPER_MODEL", "small"),
         language=language,
+        focus_country=None if focus == "NONE" else focus,
         device=device,
         enable_accent_models=boolean("ENABLE_ACCENT_MODELS", True),
         enable_phonemes=boolean("ENABLE_PHONEMES", True),

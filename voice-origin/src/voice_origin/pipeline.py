@@ -38,6 +38,7 @@ class Models:
         self.phonemes = PhonemeRecognizer(device) if settings.enable_phonemes else None
         self.acoustic = AcousticModels(device) if settings.enable_accent_models else None
         self.lexical = LexicalAnalyzer()
+        self.focus_country = settings.focus_country
 
 
 class Analyzer:
@@ -46,7 +47,7 @@ class Analyzer:
     def __init__(self, models: Models) -> None:
         self._models = models
         self._pronunciation = PronunciationAnalyzer()
-        self._estimator = Estimator()
+        self._estimator = Estimator(focus=models.focus_country)
 
     def analyze(self, audio: np.ndarray) -> Estimate:
         models = self._models

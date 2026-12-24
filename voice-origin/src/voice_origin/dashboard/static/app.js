@@ -13,10 +13,11 @@ function node(tag, text, className) {
   return n;
 }
 
-function showGuess(prefix, guess, fallback) {
-  el(prefix).textContent = guess ? guess.name : fallback;
+function showGuess(prefix, guess, note) {
+  el(prefix).textContent = guess ? guess.name : note;
   el(prefix).classList.toggle("unknown", !guess);
-  el(`${prefix}-confidence`).textContent = guess ? `${percent(guess.confidence)} · ${LEVELS[guess.level]}` : "";
+  el(`${prefix}-confidence`).textContent = guess
+    ? [`${percent(guess.confidence)} · ${LEVELS[guess.level]}`, note].filter(Boolean).join(", ") : "";
   const meter = el(`${prefix}-meter`);
   meter.style.width = guess ? percent(guess.confidence) : "0";
   meter.parentElement.hidden = !guess;

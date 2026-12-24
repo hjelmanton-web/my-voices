@@ -21,7 +21,7 @@ import math
 from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 
-from .calibration import acoustic_distribution
+from .calibration import BRITISH, acoustic_distribution, british_probabilities
 from .evidence import Observation
 from .places import UNLISTED, Place, PlaceData
 
@@ -32,6 +32,10 @@ MAX_WORDS_EVIDENCE = math.log(40)  # cap on what vocabulary and grammar can cont
 MAX_SOUND_EVIDENCE = math.log(8)  # lower: the acoustic classifiers hear the same sounds
 
 UNLISTED_MAJORITY = 0.5
+# How much likelier the focus country is than the accent models alone would say. Deliberately mild: at 10,
+# most foreign speakers in EdAcc were called British. The region is answered separately, see _region.
+FOCUS_ODDS = 3.0
+FOCUS_COUNTRIES = ("GB", "IE")  # Ireland too, or Irish speakers would be pushed over to the UK
 
 REGION_MIN_SHARE = 0.5  # the region must be more likely than all others in the country together
 REGION_MIN_GAIN = 1.3  # ... and the speech, not just population size, must point to it
@@ -73,7 +77,9 @@ class Estimate:
             return f"Still collecting speech: {self.seconds:.0f} of about {MIN_SECONDS:.0f} seconds so far."
         lines = [f"Country: {self.country.name} ({self.country.confidence:.0%}, {self.country.level} confidence)"]
         if self.region:
-            lines.append(f"Region: {self.region.name} ({self.region.confidence:.0%}, {self.region.level} confidence)")
+            basis = f", {self.region_note}" if self.region_note else ""
+            level = f"{self.region.level} confidence{basis}"
+            lines.append(f"Region: {self.region.name} ({self.region.confidence:.0%}, {level})")
         else:
             lines.append(f"Region: {self.region_note}")
         lines += ["", "Evidence:"]
@@ -89,8 +95,10 @@ class Estimate:
 
 
 class Estimator:
-    def __init__(self, data: PlaceData | None = None) -> None:
+    def __init__(self, data: PlaceData | None = None, focus: str | None = None) -> None:
+        """`focus="GB"`: the participant is probably British, and the question is from which part."""
         self.data = data or PlaceData()
+        self.focus = focus
         self._seconds = 0.0
         self._windows = 0
         self._language_seconds: dict[str, float] = defaultdict(float)
@@ -148,10 +156,16 @@ class Estimator:
         ranked.remove(best)
 
         result.country = _guess(self.data.country_name(best), countries[best])
-        result.region, result.region_note, region_place = self._region(best, countries[best], posterior)
+        # With a focus on Britain, "which part of Britain?" is answered whatever the country guess is.
+        focused = self.focus is not None and self._main_languages()[0] == "en"
+        about = self.focus if focused else best
+        assumed = "if they are British" if focused else ""
+        result.region, result.region_note, region_place = self._region(about, countries[about], posterior, assumed)
         result.evidence = self._evidence(best, region_place, acoustic)
-        result.alternatives = self._alternatives(ranked, countries, posterior, region_place)
+        result.alternatives = self._alternatives(ranked, countries, posterior, region_place, assumed)
         result.notes = self._notes(best, countries[best], acoustic)
+        if BRITISH in self._logits and region_place and region_place.region in ("Southern England", "Northern England"):
+            result.notes.insert(0, "Midlands and Welsh accents are often mistaken for southern or northern English ones.")
         return result
 
     # --- Probability ----------------------------------------------------------------------
@@ -159,12 +173,14 @@ class Estimator:
     def _main_languages(self) -> list[str]:
         return sorted(self._language_seconds, key=self._language_seconds.__getitem__, reverse=True)
 
-    def _acoustic_by_language(self) -> dict[str, dict[Place, float]]:
-        averaged = {
+    def _averaged_logits(self) -> dict[str, dict[str, float]]:
+        return {
             model: {label: total / self._logit_seconds[model] for label, total in totals.items()}
             for model, totals in self._logits.items()
         }
-        return acoustic_distribution(averaged, self.data)
+
+    def _acoustic_by_language(self) -> dict[str, dict[Place, float]]:
+        return acoustic_distribution(self._averaged_logits(), self.data)
 
     def _posterior(self, acoustic: dict[str, dict[Place, float]]) -> dict[Place, float]:
         shares = self.data.shares
@@ -190,6 +206,9 @@ class Estimator:
         for place in shares:
             log_p[place] += words[place] + sounds_heard[place]
 
+            if self.focus and place.country in FOCUS_COUNTRIES and "en" in self._language_seconds:
+                log_p[place] += math.log(FOCUS_ODDS)
+
         top = max(log_p.values())
         weights = {place: math.exp(value - top) for place, value in log_p.items()}
         total = sum(weights.values())
@@ -213,17 +232,22 @@ class Estimator:
     # --- Presentation ---------------------------------------------------------------------
 
     def _region(
-        self, country: str, country_p: float, posterior: dict[Place, float]
+        self, country: str, country_p: float, posterior: dict[Place, float], assumed: str
     ) -> tuple[Guess | None, str, Place | None]:
+        """With a focus country, the confidence is for "which part, if they are from there"."""
         within = {p: v / country_p for p, v in posterior.items() if p.country == country}
         if country == UNLISTED:
             return None, "Not available", None
         if len(within) < 2:
             return None, "This version does not divide this country into regions", None
         best = max(within, key=within.__getitem__)
-        if within[best] < REGION_MIN_SHARE or within[best] < REGION_MIN_GAIN * self.data.shares[best]:
+        # The model for British regions is calibrated, so its best guess can be shown as it is.
+        measured = country == "GB" and BRITISH in self._logits
+        if not measured and (
+            within[best] < REGION_MIN_SHARE or within[best] < REGION_MIN_GAIN * self.data.shares[best]
+        ):
             return None, "Not enough regional evidence yet", None
-        return _guess(best.region, country_p * within[best]), "", best
+        return _guess(best.region, within[best] * (1 if assumed else country_p)), assumed, best
 
     def _evidence(
         self, country: str, region: Place | None, acoustic: dict[str, dict[Place, float]]
@@ -246,6 +270,7 @@ class Estimator:
             for place, p in distribution.items():
                 per_country[place.country] += p
             top = sorted((c for c in per_country if c != UNLISTED), key=per_country.__getitem__, reverse=True)[:3]
+            top = [c for c in top if per_country[c] >= 0.03] or top[:1]
             items.append(
                 Evidence(
                     "overall sound",
@@ -253,6 +278,20 @@ class Estimator:
                     + ", ".join(f"{self.data.country_name(c)} {per_country[c]:.0%}" for c in top),
                     self.data.country_name(top[0]),
                     top[0] == country,
+                )
+            )
+        if BRITISH in self._logits and (region.country if region else country) in ("GB", "IE"):
+            averaged = self._averaged_logits()
+            regions = british_probabilities(averaged[BRITISH], averaged["genaid-en"])
+            top = sorted(regions, key=regions.__getitem__, reverse=True)[:3]
+            here = region.region if region else self.data.country_name(country)
+            items.append(
+                Evidence(
+                    "regional sound",
+                    "Within Britain and Ireland, the accent is closest to: "
+                    + ", ".join(f"{name} {regions[name]:.0%}" for name in top if regions[name] >= 0.03),
+                    top[0],
+                    top[0] == here,
                 )
             )
         for observation in [*self._pronunciation, *self._lexical.values()]:
@@ -282,8 +321,18 @@ class Estimator:
         countries: dict[str, float],
         posterior: dict[Place, float],
         region: Place | None,
+        assumed: str,
     ) -> list[Guess]:
         options: list[tuple[str, float]] = [(self.data.country_name(c), countries[c]) for c in ranked]
+        if region and assumed:
+            total = countries[region.country]
+            others = [
+                (f"{p.region}, {assumed}", v / total)
+                for p, v in posterior.items()
+                if p.country == region.country and p != region
+            ]
+            others.sort(key=lambda o: o[1], reverse=True)
+            return [_guess(name, p) for name, p in others[:3] + options[:3] if p >= 0.03]
         if region:
             options += [
                 (f"{p.region} ({self.data.country_name(p.country)})", v)
@@ -301,7 +350,7 @@ class Estimator:
             notes.append("Confidence for this language has not been checked against real recordings.")
         elif confidence < 0.25:
             # Measured with scripts/evaluate_edacc.py; see "How accurate is it?" in the README.
-            notes.insert(0, "Very low confidence: in tests on real calls, guesses like this were right about 1 time in 7.")
+            notes.insert(0, "Very low confidence: in tests on real calls, country guesses like this were right about 1 time in 5.")
         if best == UNLISTED:
             notes.insert(0, "The speech does not fit any place the models know well.")
         return notes

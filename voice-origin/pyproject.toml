@@ -37,7 +37,7 @@ voice-origin = "voice_origin.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"voice_origin.analysis" = ["data/*.json"]
+"voice_origin.analysis" = ["data/*.json", "data/*.npz"]
 "voice_origin.dashboard" = ["static/*"]
 
 [tool.pytest.ini_options]

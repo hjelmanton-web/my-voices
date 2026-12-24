@@ -82,6 +82,13 @@
     "vi": {"name": "Vietnamese", "strength": "strong", "countries": {"VN": 95, "ZZ": 5}}
   },
   "acoustic_labels": {
+    "british-regions": {
+      "Southern England": {"GB/Southern England": 0.85, "GB/Midlands": 0.15},
+      "Northern England": {"GB/Northern England": 0.75, "GB/Midlands": 0.25},
+      "Wales": {"GB/Wales": 1},
+      "Scotland": {"GB/Scotland": 1},
+      "Ireland": {"IE": 0.7, "GB/Northern Ireland": 0.3}
+    },
     "genaid-en": {
       "us": {"US": 1},
       "canadian": {"CA/English-speaking Canada": 1},

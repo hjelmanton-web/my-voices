@@ -177,8 +177,10 @@ def test_settings(tmp_path):
     env.write_text("# comment\nDISCORD_TOKEN='abc'\nSPEECH_LANGUAGE=SV\nDASHBOARD_PORT=9000\n")
     s = load_settings(env, {"DASHBOARD_PORT": "9001", "LANGUAGE": "en_GB:en"})
     assert (s.discord_token, s.language, s.dashboard_port, s.guild_id) == ("abc", "sv", 9001, None)
+    assert s.focus_country == "GB" and load_settings(env, {"FOCUS_COUNTRY": "none"}).focus_country is None
     for bad in (
         {"DASHBOARD_PORT": "x"},
+        {"FOCUS_COUNTRY": "FR"},
         {"DEVICE": "tpu"},
         {"SPEECH_LANGUAGE": "english please"},
         {"ENABLE_PHONEMES": "maybe"},

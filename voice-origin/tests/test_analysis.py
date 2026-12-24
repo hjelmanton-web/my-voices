@@ -1,10 +1,12 @@
+import numpy as np
 import pytest
 
-from voice_origin.analysis.calibration import acoustic_distribution
+from voice_origin.analysis.british import BritishRegions
+from voice_origin.analysis.calibration import BRITISH_POPULATION, acoustic_distribution
 from voice_origin.analysis.estimator import MAX_CONFIDENCE, Estimator
 from voice_origin.analysis.evidence import Observation
 from voice_origin.analysis.lexical import LexicalAnalyzer
-from voice_origin.analysis.places import PlaceData, load_markers
+from voice_origin.analysis.places import Place, PlaceData, load_markers
 from voice_origin.analysis.pronunciation import RULES, PronunciationAnalyzer
 from voice_origin.speech import Phone, Word
 from voice_origin.speech.phonemes import collapse
@@ -42,6 +44,11 @@ def test_every_place_in_the_data_files_exists():
         ("en", "It's a wee bit cold, aye.", "GB/Scotland"),
         ("en", "I’m after losing my keys", "IE"),
         ("en", "We might could go later", "US/South"),
+        ("en", "He were sat there, it's nowt", "GB/Northern England"),
+        ("en", "All right me duck, chip cob?", "GB/Midlands"),
+        ("en", "Come by here for a cwtch", "GB/Wales"),
+        ("en", "That's gert lush", "GB/Southern England"),
+        ("en", "I couldnae believe it", "GB/Scotland"),
         ("sv", "Pågen åt en rullebör till frukost", "SE/Skåne and the south"),
         ("sv", "Det var så gött!", "SE/Gothenburg and the west"),
         ("es", "¿Vosotros sabéis dónde está?", "ES"),
@@ -61,6 +68,7 @@ def test_regional_markers(language, text, place):
     ("language", "text"),
     [
         ("en", "We went to the week long quidditch match"),  # contains "wee" and "quid"
+        ("en", "If I were you I'd stand up. As it were, he was sat down."),
         ("es", "Tengo dieciséis años y ellos lo saben"),
         ("sv", "Jag vet inte, det är bra"),
         ("sv", "It is a wee bit"),  # English marker, other language
@@ -154,6 +162,48 @@ def test_scottish_english_gives_country_and_region():
     assert e.country.name == "United Kingdom" and e.region.name == "Scotland"
     assert e.region.confidence <= e.country.confidence <= MAX_CONFIDENCE
     assert any("wee" in x.text and x.supports_estimate for x in e.evidence)
+
+
+REGIONS = dict.fromkeys(DATA.acoustic_labels["british-regions"], 0.0)
+
+
+def test_british_focus_answers_which_part_even_for_a_foreign_accent():
+    acoustic = {
+        "genaid-en": logits("genaid-en", us=9.0), "l1-en": logits("l1-en"),
+        "british-regions": REGIONS | {"Northern England": 6.0},
+    }  # fmt: skip
+    focused = talk(Estimator(focus="GB"), acoustic=acoustic)
+    assert focused.country.name == "United States"
+    assert focused.region.name == "Northern England" and focused.region.confidence > 0.6
+    assert "if they are British" in focused.region_note and "Midlands, if they are British" in focused.to_text()
+    assert talk(Estimator(), acoustic=acoustic).region_note.startswith("Not enough")
+
+
+def test_british_model_divides_the_british_share_and_nothing_else():
+    scores = {"genaid-en": logits("genaid-en", english=6.0, us=5.0), "l1-en": logits("l1-en")}
+    before = acoustic_distribution(scores, DATA)["en"]
+    after = acoustic_distribution(scores | {"british-regions": REGIONS | {"Wales": 9.0}}, DATA)["en"]
+    assert sum(after.values()) == pytest.approx(1)
+    assert after[Place("AU")] == pytest.approx(before[Place("AU")])
+    assert after[Place("GB", "Wales")] > 0.9 * sum(p for place, p in before.items() if place.country in ("GB", "IE"))
+
+
+def test_british_words_and_sounds_move_the_region():
+    acoustic = {"genaid-en": logits("genaid-en", english=6.0), "l1-en": logits("l1-en"), "british-regions": REGIONS}
+    plain = talk(Estimator(focus="GB"), acoustic=acoustic)
+    howay = talk(Estimator(focus="GB"), acoustic=acoustic, lexical=LEXICAL.analyze("howay man", "en"))
+    assert "Midlands and Welsh" in plain.notes[0]
+    assert plain.region.name == "Southern England" and howay.region.name == "Northern England"
+
+
+def test_focus_does_not_touch_other_languages():
+    assert talk(Estimator(focus="GB"), language="sv", pronunciation=[SKANE]).region.name == "Skåne and the south"
+
+
+def test_shipped_british_model_fits_its_places():
+    model = BritishRegions()
+    assert set(model.labels) == set(DATA.acoustic_labels["british-regions"]) == set(BRITISH_POPULATION)
+    assert set(model.score(np.zeros(1024 * len(model.layers)))) == set(model.labels)
 
 
 def test_language_alone_gives_country_with_a_warning_but_no_region():

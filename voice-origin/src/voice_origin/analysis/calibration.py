@@ -30,6 +30,14 @@ GATE = ((-0.73, 0.26, -0.06), (-0.06, -0.29, 0.17), (0.79, 0.03, -0.10))
 RELIABILITY = {"commonaccent-es": 0.55, "commonaccent-de": 0.6, "commonaccent-it": 0.45}
 
 
+# The classifier for regions of Britain and Ireland (british.py). Checked with train_british.py report.
+BRITISH = "british-regions"
+BRITISH_TEMPERATURE = 1.5
+BRITISH_OWN_WEIGHT = 0.5  # how much GenAID's own English/Scottish/Irish answer counts
+# Roughly the population, in millions, with the Midlands shared between north and south.
+BRITISH_POPULATION = {"Southern England": 36, "Northern England": 21.5, "Wales": 3, "Scotland": 5.5, "Ireland": 7}
+
+
 def softmax(scores: list[float], temperature: float = 1.0) -> list[float]:
     top = max(scores)
     weights = [math.exp((s - top) / temperature) for s in scores]
@@ -44,6 +52,8 @@ def acoustic_distribution(
     result = {}
     english = _english(scores.get("genaid-en"), scores.get("l1-en"), data)
     if english:
+        if BRITISH in scores:
+            english = _british(english, scores[BRITISH], scores["genaid-en"], data)
         result["en"] = english
     for model, reliability in RELIABILITY.items():
         if model in scores:
@@ -73,6 +83,32 @@ def _english(
     if second:
         return _mix([(0.4, _places("l1-en", second, SECOND_TEMPERATURE, data)), (0.6, unlisted)])
     return None
+
+
+def _british(
+    english: dict[Place, float], regions: dict[str, float], native: dict[str, float], data: PlaceData
+) -> dict[Place, float]:
+    """GenAID knows "English", "Scottish" and "Irish" only. Keep what it says about Britain and Ireland
+    taken together, and let the specialised model divide that share between the regions."""
+    here = {place: p for place, p in english.items() if place.country in ("GB", "IE")}
+    rest = {place: p for place, p in english.items() if place not in here}
+    table = data.acoustic_labels[BRITISH]
+    divided = _mix([(p, data.spread(table[r])) for r, p in british_probabilities(regions, native).items()])
+    return _mix([(1.0, rest), (sum(here.values()), divided)])
+
+
+def british_probabilities(regions: dict[str, float], native: dict[str, float]) -> dict[str, float]:
+    """Region -> probability, for a speaker who is from Britain or Ireland."""
+    own = dict(zip(native, softmax(list(native.values()), NATIVE_TEMPERATURE), strict=True))
+    english, scottish, irish = own["english"], own["scottish"], own["irish"]
+    # GenAID has no Welsh label; it hears Welsh speakers as any of the three, mostly English.
+    own = {"Scotland": scottish, "Ireland": irish, "Wales": 0.5 * english + 0.25 * scottish + 0.25 * irish}
+    scores = [
+        (logit + BRITISH_OWN_WEIGHT * math.log(own.get(region, english) + 1e-9)) / BRITISH_TEMPERATURE
+        + 0.5 * math.log(BRITISH_POPULATION[region])
+        for region, logit in regions.items()
+    ]
+    return dict(zip(regions, softmax(scores), strict=True))
 
 
 def _places(model: str, scores: dict[str, float], temperature: float, data: PlaceData) -> dict[Place, float]:
