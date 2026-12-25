@@ -16,7 +16,9 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -49,15 +51,20 @@ import android.widget.Toast;
 import java.util.ArrayList;
 
 import org.json.JSONArray;
+import org.json.JSONObject;
 
 /** Asks for the PC's address once, then shows the app that the PC serves. */
 public class MainActivity extends Activity {
     private static final int TIMEOUT_MS = 12000;
+    private static final int LISTEN_MS = 30000;  // in case the speech service never answers
     private static final String TAILSCALE = "com.tailscale.ipn";
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable timeout = new Runnable() {
         @Override public void run() { failed(); }
+    };
+    private final Runnable tooLong = new Runnable() {
+        @Override public void run() { if (recognizer != null) heard("[]"); }
     };
     private SharedPreferences prefs;
     private WebView web;
@@ -68,8 +75,10 @@ public class MainActivity extends Activity {
     private boolean loading;
     private ValueCallback<Uri[]> picking;  // the page waits for files from the phone
     private String waitingDownload;
-    private static final int PICK = 1, STORAGE = 2, SPEAK = 3;
+    private static final int PICK = 1, STORAGE = 2, SPEAK = 3, MICROPHONE = 4;
     private boolean listening;
+    private String speechLanguage;
+    private SpeechRecognizer recognizer;  // while it listens inside the app
 
     @Override
     protected void onCreate(Bundle state) {
@@ -240,7 +249,7 @@ public class MainActivity extends Activity {
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
         s.setTextZoom(100);
-        s.setUserAgentString(s.getUserAgentString() + " FjarrstyrApp/3");  // tells the page that files work
+        s.setUserAgentString(s.getUserAgentString() + " FjarrstyrApp/4");  // tells the page that files work
         w.setWebChromeClient(new WebChromeClient() {  // also needed for confirm()
             @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> done, FileChooserParams p) {
                 if (picking != null) picking.onReceiveValue(null);
@@ -294,20 +303,94 @@ public class MainActivity extends Activity {
                 @Override public void run() { startListening(language); }
             });
         }
+
+        /** Done talking: don't wait for silence. */
+        @JavascriptInterface public void stop() {
+            handler.post(new Runnable() {
+                @Override public void run() { if (recognizer != null) recognizer.stopListening(); }
+            });
+        }
     }
 
-    /** Shows the phone's own "speak now" window, so the app itself needs no access to the microphone. */
     private void startListening(String language) {
         if (listening) return;
-        Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+        listening = true;
+        speechLanguage = language;
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            listenInWindow();
+        } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, MICROPHONE);
+        } else {
+            listenHere();
+        }
+    }
+
+    /** Listens inside the app until it goes quiet. */
+    private void listenHere() {
+        try {
+            recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+            recognizer.setRecognitionListener(new Listener());
+            recognizer.startListening(speechIntent().putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true));
+            handler.postDelayed(tooLong, LISTEN_MS);
+        } catch (RuntimeException e) {
+            listenInWindow();
+        }
+    }
+
+    private void stopRecognizer() {
+        handler.removeCallbacks(tooLong);
+        if (recognizer != null) recognizer.destroy();
+        recognizer = null;
+    }
+
+    private class Listener implements RecognitionListener {
+        @Override public void onReadyForSpeech(Bundle b) { hearing(""); }
+        @Override public void onPartialResults(Bundle b) {
+            ArrayList<String> texts = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+            if (texts != null && !texts.isEmpty()) hearing(texts.get(0));
+        }
+        @Override public void onResults(Bundle b) {
+            if (recognizer == null) return;
+            ArrayList<String> texts = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+            heard(texts == null ? "[]" : new JSONArray(texts).toString());
+        }
+        @Override public void onError(int error) {
+            if (recognizer == null) return;  // it has already answered
+            if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                heard("[]");
+            } else {  // some phones only let their own window listen
+                stopRecognizer();
+                listenInWindow();
+            }
+        }
+        @Override public void onBeginningOfSpeech() { }
+        @Override public void onEndOfSpeech() { }
+        @Override public void onRmsChanged(float level) { }
+        @Override public void onBufferReceived(byte[] sound) { }
+        @Override public void onEvent(int type, Bundle b) { }
+    }
+
+    /** What it has heard so far. */
+    private void hearing(String text) {
+        if (recognizer != null) {
+            web.evaluateJavascript("window.onHearing && onHearing(" + JSONObject.quote(text) + ")", null);
+        }
+    }
+
+    private Intent speechIntent() {
+        return new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, speechLanguage)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, speechLanguage)
+                .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName())
                 .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                 .putExtra(RecognizerIntent.EXTRA_PROMPT, "Vad ska datorn göra?");
+    }
+
+    /** The phone's own "speak now" window. It works without access to the microphone. */
+    private void listenInWindow() {
         try {
-            listening = true;
-            startActivityForResult(i, SPEAK);
+            startActivityForResult(speechIntent(), SPEAK);
         } catch (RuntimeException e) {
             heard("null");
         }
@@ -315,6 +398,7 @@ public class MainActivity extends Activity {
 
     private void heard(String texts) {
         listening = false;
+        stopRecognizer();
         web.evaluateJavascript("onHeard(" + texts + ")", null);
     }
 
@@ -373,6 +457,12 @@ public class MainActivity extends Activity {
     }
 
     @Override public void onRequestPermissionsResult(int request, String[] names, int[] results) {
+        if (request == MICROPHONE) {
+            if (!listening) return;
+            if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) listenHere();
+            else listenInWindow();
+            return;
+        }
         String url = waitingDownload;
         waitingDownload = null;
         if (request == STORAGE && url != null && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
@@ -393,7 +483,16 @@ public class MainActivity extends Activity {
         web.onResume();
     }
 
+    @Override protected void onStop() {
+        super.onStop();
+        if (recognizer != null) {  // never listen when the app isn't on the screen
+            heard("[]");
+            web.onPause();
+        }
+    }
+
     @Override protected void onDestroy() {
+        stopRecognizer();
         handler.removeCallbacks(timeout);
         web.destroy();
         super.onDestroy();

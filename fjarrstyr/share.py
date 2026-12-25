@@ -12,8 +12,10 @@ import time
 
 LINGER = 20  # seconds to keep sharing after the last phone left, for a quick return
 START_LIMIT = 20  # for a browser to open our page
+HURRY = 10  # seconds between telling Windows not to slow the browser down; it starts new helpers now and then
 SHARE_LIMIT = 8  # for the page to begin sharing; longer means that no screen was picked
 PAUSE = 300  # after a failure
+SHORT_PAUSE = 20  # the first one when it has worked before, such as when a game changes the screen
 THUMB = 32, 18
 NAMES = (("Entire screen", "Screen {}"), ("Hela skärmen", "Skärm {}"))  # as the browser calls them
 
@@ -91,9 +93,14 @@ class Host:
             else:
                 self.shares.failed(reason)
                 return
+            self.shares.problem, self.shares.failures = None, 0
             for number in list(self.viewers):
                 self.invite(number)
-            await self.wait_until_unused()
+            hurry = asyncio.create_task(self.hurry())
+            try:
+                await self.wait_until_unused()
+            finally:
+                hurry.cancel()
         except Exception as e:  # never let this stop the rest of the program
             self.shares.failed(repr(e))
         finally:
@@ -103,6 +110,15 @@ class Host:
             viewers, self.viewers = self.viewers, {}
             for session in viewers.values():
                 session.share_ended()
+
+    async def hurry(self):
+        while self.process:
+            try:
+                await asyncio.to_thread(self.shares.pc.hurry, self.process.pid)
+            except (OSError, AttributeError) as e:
+                print("Kunde inte prioritera skärmdelningen:", repr(e), flush=True)
+                return
+            await asyncio.sleep(HURRY)
 
     async def start(self, browser, names):
         """Returns None when the right screen is shared, or the reason why not."""
@@ -141,7 +157,8 @@ class Host:
             [browser, f"--app=http://127.0.0.1:{self.shares.port}/share.html#{self.key}",
              f"--user-data-dir={self.shares.data / f'delning-{self.index}'}",
              f"--auto-select-desktop-capture-source={name}", "--lang=en-US",
-             "--disable-features=GetDisplayMediaRequiresUserActivation,CalculateNativeWinOcclusion,Translate",
+             "--disable-features=GetDisplayMediaRequiresUserActivation,CalculateNativeWinOcclusion,"
+             "UseEcoQoSForBackgroundProcess,Translate",
              "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
              "--disable-background-timer-throttling", "--no-first-run", "--no-default-browser-check",
              "--hide-crash-restore-bubble", "--disable-extensions", "--disable-sync",
@@ -219,7 +236,7 @@ class Host:
         elif t == "offer":
             message = {"t": t, "sdp": without_candidates(m["sdp"]), "cursor": self.info.get("cursor", True)}
         elif t == "sending":
-            message = {"t": t, "fps": m["fps"], "limit": m["limit"]}
+            message = {"t": t, "fps": m["fps"], "limit": m["limit"], "seen": m.get("seen"), "card": m.get("card")}
         else:
             message = None
         if message:
@@ -239,10 +256,15 @@ class Shares:
         self.order = []
         self.good = None
         self.paused_until = 0
+        self.problem = None  # why the last try failed
+        self.failures = 0  # in a row
 
     def join(self, session, index, monitors):
         """Returns (host, number) or None if screens can't be shared this way now."""
-        if time.monotonic() < self.paused_until or not self.pc.browsers():
+        if time.monotonic() < self.paused_until:
+            return None
+        if not self.pc.browsers():
+            self.problem = "Chrome eller Edge hittades inte"
             return None
         if len(self.order) != len(monitors):
             self.order = list(self.pc.screen_order(monitors) or range(len(monitors)))
@@ -259,7 +281,10 @@ class Shares:
         return sorted(ways, key=lambda w: w != self.good)
 
     def failed(self, reason):
-        self.paused_until = time.monotonic() + PAUSE
+        # Wait longer each time, so that browsers don't keep opening behind a game.
+        self.failures += 1
+        self.paused_until = time.monotonic() + (min(PAUSE, SHORT_PAUSE * 3 ** (self.failures - 1)) if self.good else PAUSE)
+        self.problem = str(reason)[:200]
         print("Videosamtalet gick inte att starta, använder vanlig bild i stället:", reason, flush=True)
 
     @staticmethod

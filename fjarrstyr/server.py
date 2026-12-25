@@ -643,7 +643,8 @@ class Session:
                     if not self.live:
                         await self.ws.send_json({
                             "t": "stats", "fps": round(frames / (started - window)), "video": self.video,
-                            "mbit": round(size * 8 / (started - window) / 1e6, 1), "delay": round(delay * 1000)})
+                            "mbit": round(size * 8 / (started - window) / 1e6, 1), "delay": round(delay * 1000),
+                            "why": self.app[SHARES].problem})
                     window, blocked, frames, size = started, 0.0, 0, 0
                     self.delays.clear()
                 if not self.viewing or self.congested():

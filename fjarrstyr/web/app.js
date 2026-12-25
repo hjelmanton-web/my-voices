@@ -87,6 +87,13 @@ function watchDelay(c) {
   });
 }
 function canCall() { return !!window.RTCPeerConnection; }
+let callTimer = 0;
+function askForCall(wait) {
+  clearTimeout(callTimer);
+  callTimer = setTimeout(() => { if (!call && canCall()) send({ t: 'call', on: true }); }, wait);
+}
+// Never stay with the slower pictures: games can interrupt the call when they change the screen.
+setInterval(() => { if (!call && callTries < 4) askForCall(0); }, 30000);
 function stopCall() {
   const c = call;
   call = null;
@@ -102,7 +109,7 @@ async function onOffer(m) {
   const lost = () => {
     if (c !== call) return;
     stopCall(); draw();
-    if (callTries++ < 3) setTimeout(() => { if (!call) send({ t: 'call', on: true }); }, 5000);
+    if (callTries++ < 3) askForCall(5000);
   };
   c.limit = setTimeout(() => { if (!c.live) lost(); }, 12000);
   pc.onicecandidate = (e) => { if (c === call && e.candidate && e.candidate.candidate) send({ t: 'candidate', line: e.candidate.candidate, mid: e.candidate.sdpMid }); };
@@ -118,7 +125,7 @@ async function onOffer(m) {
     const begin = () => {
       if (c !== call || !v.videoWidth) return;
       if (!c.live) {
-        c.live = true; c.before = frame;
+        c.live = true; c.before = frame; callTries = 0;
         stopVideo(); send({ t: 'live', on: true }); status('');
         c.timer = setInterval(() => callStats(c), 2000);
         watchDelay(c);
@@ -157,7 +164,8 @@ async function callStats(c) {
   $('stats').textContent = `Just nu: ${Math.round(per('framesDecoded') / time)} bilder/s, `
     + `${(per('bytesReceived') * 8 / time / 1e6).toFixed(1).replace('.', ',')} Mbit/s, `
     + `fördröjning ${Math.round(c.delay || (trip / 2 + wait + unpack) * 1000)} ms${soundText()} (videosamtal, ${now.frameWidth}×${now.frameHeight}, `
-    + `datorn skickar ${c.sending ? c.sending.fps : '?'}/s`
+    + `datorn ser ${c.sending && c.sending.seen !== null ? c.sending.seen : '?'}/s och skickar ${c.sending ? c.sending.fps : '?'}/s`
+    + `${c.sending && typeof c.sending.card === 'boolean' ? (c.sending.card ? ' med grafikkortet' : ' med processorn') : ''}`
     + `${c.sending ? { cpu: ', datorn hinner inte med', bandwidth: ', nätet bromsar' }[c.sending.limit] || '' : ''})`;
 }
 
@@ -250,15 +258,16 @@ function onInfo(m) {
   if (m.t === 'phrases') onPhrases(m);
   if (m.t === 'offer') onOffer(m);
   if (m.t === 'candidate') onCandidate(m);
-  if (m.t === 'call_ended') { stopCall(); draw(); }
+  if (m.t === 'call_ended') { stopCall(); draw(); askForCall(2000); }
   if (m.t === 'sending' && call) call.sending = m;
   if (m.t === 'cursor') { cursor = m; followCursor(); draw(); }
   if (m.t === 'error') { status(m.text); setTimeout(() => status(''), 3000); }
   if (m.t === 'stats') {
     pictures = m.delay;
     $('stats').textContent = m.fps
-      ? `Just nu: ${m.fps} bilder/s, ${String(m.mbit).replace('.', ',')} Mbit/s, fördröjning ${m.delay} ms${soundText()}${m.video ? '' : ' (enkel bild)'}`
+      ? `Just nu: ${m.fps} bilder/s, ${String(m.mbit).replace('.', ',')} Mbit/s, fördröjning ${m.delay} ms${soundText()}${m.video ? ' (reservbild)' : ' (enkel bild)'}`
       : 'Just nu: bilden står still, inget skickas.';
+    if (m.why) $('stats').textContent += ` Videosamtalet startade inte: ${m.why}`;
   }
   if (m.t === 'state') {
     status({
@@ -717,21 +726,27 @@ function say(texts, sure) {
   showVoice(`”${texts[0]}”`);
   if (!send(m)) toSay = m;  // the connection comes back in a moment
 }
-function typeInstead(why) { showVoice(why, { form: true }); $('sayText').focus(); }
+function typeInstead(why) { showVoice(why, { form: true }); }
+let hears = false;
 $('talk').onclick = () => {
+  if (hears) { if (window.FjarrstyrVoice.stop) window.FjarrstyrVoice.stop(); return; }  // done talking
   if (!$('voice').hidden && !$('sayForm').hidden) return hideVoice();
   send({ t: 'listen' });
   if (!window.FjarrstyrVoice) {
     return typeInstead(/; wv\)/.test(navigator.userAgent)
-      ? `Skriv ett kommando, eller tryck på mikrofonen på tangentbordet. För att bara kunna prata: hämta nya appen på ${location.host}/app i Chrome.`
+      ? `Den här appen är för gammal för att lyssna. Öppna ${location.host}/app i Chrome i mobilen och installera den nya, så räcker det att prata. Tills dess kan du skriva här:`
       : 'Skriv ett kommando, eller tryck på mikrofonen på tangentbordet.');
   }
   if (audio) audio.suspend();  // or the phone hears the computer instead
-  showVoice('Lyssnar…');
+  hears = true; $('talk').setAttribute('aria-pressed', 'true');
+  showVoice('Lyssnar… Säg vad datorn ska göra.');
   window.FjarrstyrVoice.listen(tongue);
 };
+// Called by the Android app: what it has heard so far.
+function onHearing(text) { if (hears && text) showVoice(`Lyssnar… ”${text}”`); }
 // Called by the Android app: what it may have been, the best guess first. Null if the phone can't listen.
 function onHeard(texts) {
+  hears = false; $('talk').removeAttribute('aria-pressed');
   if (audio && soundOn) audio.resume();
   if (!texts) return typeInstead('Mobilen har ingen röstigenkänning. Skriv kommandot i stället.');
   if (!texts.length) return showVoice('Jag hörde inget. Tryck på Röst och försök igen.', { stay: 4000 });
@@ -751,7 +766,7 @@ function onSaid(m) {
 }
 $('yes').onclick = () => { if (asked) say(asked, true); };
 $('no').onclick = hideVoice;
-canvas.addEventListener('pointerdown', () => { if (!asked) hideVoice(); });
+canvas.addEventListener('pointerdown', () => { if (!asked && !hears) hideVoice(); });
 
 function showTongue() {
   document.querySelectorAll('[data-tongue]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.tongue === tongue));

@@ -787,3 +787,20 @@ async def test_new_phone_app_can_be_fetched_without_pairing(client):
     r = await client.get("/app")
     assert r.status == 200 and (await r.read())[:2] == b"PK"
     assert "Fjarrstyr.apk" in r.headers["Content-Disposition"]
+
+
+def test_sharing_waits_longer_after_each_failure(tmp_path):
+    class Pc:
+        browsers = staticmethod(lambda: [])
+
+    def pause(shares):
+        shares.failed("x")
+        return round(shares.paused_until - time.monotonic())
+
+    shares = share.Shares(Pc(), 1, tmp_path)
+    assert pause(shares) == share.PAUSE and shares.problem == "x"  # it has never worked here
+    shares = share.Shares(Pc(), 1, tmp_path)
+    shares.good = "browser", ()
+    assert [pause(shares) for _ in range(4)] == [20, 60, 180, 300]
+    shares.paused_until = 0
+    assert shares.join(None, 0, [{}]) is None and "Chrome" in shares.problem

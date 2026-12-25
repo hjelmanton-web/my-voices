@@ -98,7 +98,13 @@ async function tune(p) {
   await p.sender.setParameters(s);
 }
 setInterval(() => phones.forEach(async (p, id) => {
+  let out = null, seen = null;
   (await p.sender.getStats()).forEach((s) => {
-    if (s.type === 'outbound-rtp') send({ t: 'sending', id, fps: Math.round(s.framesPerSecond || 0), limit: s.qualityLimitationReason || 'none' });
+    if (s.type === 'outbound-rtp') out = s;
+    if (s.type === 'media-source') seen = Math.round(s.framesPerSecond || 0);  // pictures the browser gets of the screen
   });
+  if (out) {
+    send({ t: 'sending', id, fps: Math.round(out.framesPerSecond || 0), limit: out.qualityLimitationReason || 'none', seen,
+      card: out.powerEfficientEncoder });
+  }
 }), 2000);

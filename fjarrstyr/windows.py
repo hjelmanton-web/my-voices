@@ -71,6 +71,7 @@ EXTENDED_KEYS = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2E, 0x5B,
 def init():
     # Lets short waits be short; the default step of 16 ms makes video uneven.
     ctypes.WinDLL("winmm").timeBeginPeriod(1)
+    hurry()
     # Without this, coordinates are wrong on screens with 125 %/150 % scaling.
     try:
         user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
@@ -329,6 +330,47 @@ def quiet_start():
     info = subprocess.STARTUPINFO()
     info.dwFlags, info.wShowWindow = subprocess.STARTF_USESHOWWINDOW, 7  # SW_SHOWMINNOACTIVE
     return {"startupinfo": info}
+
+
+class PROCESSENTRY(ctypes.Structure):
+    _fields_ = [("size", wintypes.DWORD), ("usage", wintypes.DWORD), ("pid", wintypes.DWORD), ("heap", ctypes.c_size_t),
+                ("module", wintypes.DWORD), ("threads", wintypes.DWORD), ("parent", wintypes.DWORD),
+                ("priority", wintypes.LONG), ("flags", wintypes.DWORD), ("exe", wintypes.WCHAR * 260)]
+
+
+def _family(pid):
+    """The process and everything it has started, and so on."""
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    snapshot = wintypes.HANDLE(kernel32.CreateToolhelp32Snapshot(2, 0))
+    entry, children = PROCESSENTRY(size=ctypes.sizeof(PROCESSENTRY)), {}
+    more = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+    while more:
+        children.setdefault(entry.parent, []).append(entry.pid)
+        more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+    kernel32.CloseHandle(snapshot)
+    found = [pid]
+    for p in found:
+        found += [c for c in children.get(p, ()) if c not in found]
+    return found
+
+
+def hurry(pid=None):
+    """Keep Windows from slowing down a program and its helpers when a game is in front."""
+    for p in _family(pid) if pid else [os.getpid()]:
+        process = wintypes.HANDLE(kernel32.OpenProcess(0x1200, False, p))  # set and query information
+        if not process:
+            continue
+        kernel32.SetPriorityClass(process, 0x8000)  # above normal
+        # No power saving, and exact timers, also when the window is minimised.
+        state = (wintypes.ULONG * 3)(1, 1 | 4, 0)
+        if not kernel32.SetProcessInformation(process, 4, state, ctypes.sizeof(state)):
+            state = (wintypes.ULONG * 3)(1, 1, 0)  # Windows 10 doesn't have the timers part
+            kernel32.SetProcessInformation(process, 4, state, ctypes.sizeof(state))
+        # On the graphics card too: high if Windows allows it, or else above normal.
+        prioritise = getattr(ctypes.windll.gdi32, "D3DKMTSetProcessSchedulingPriorityClass", None)
+        if prioritise and prioritise(process, 4) != 0:
+            prioritise(process, 3)
+        kernel32.CloseHandle(process)
 
 
 def tuck_away(title):

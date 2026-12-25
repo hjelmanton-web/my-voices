@@ -1,4 +1,4 @@
 {
-  "version": 11,
-  "news": "Röststyrning med egna fraser, och ring på Discord med rösten."
+  "version": 12,
+  "news": "Röst lyssnar direkt i appen (kräver nya mobilappen 4.0), och jämnare bild i spel."
 }

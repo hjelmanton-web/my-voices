@@ -1,11 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="se.fjarrstyr.app"
-    android:versionCode="3" android:versionName="3.0">
+    android:versionCode="4" android:versionName="4.0">
   <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
   <uses-permission android:name="android.permission.INTERNET" />
   <uses-permission android:name="android.permission.VIBRATE" />
   <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+  <uses-permission android:name="android.permission.RECORD_AUDIO" />
+  <uses-feature android:name="android.hardware.microphone" android:required="false" />
   <queries>
+    <intent><action android:name="android.speech.RecognitionService" /></intent>
     <package android:name="com.tailscale.ipn" />
   </queries>
   <!-- Plain http is only used to Tailscale addresses (see Address.java), where Tailscale encrypts it. -->
