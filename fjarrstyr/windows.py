@@ -3,6 +3,7 @@ import ctypes
 import os
 import subprocess
 import time
+import uuid
 from ctypes import wintypes
 
 import mss
@@ -45,7 +46,7 @@ kernel32.SetThreadExecutionState.restype = wintypes.DWORD
 
 KEYUP, UNICODE, EXTENDED, SCANCODE = 0x2, 0x4, 0x1, 0x8
 # Games often read the key's position on the keyboard, not its letter.
-GAME_KEYS = {"w": 0x11, "a": 0x1E, "s": 0x1F, "d": 0x20, "e": 0x12, "space": 0x39, "shift": 0x2A}
+GAME_KEYS = {"w": 0x11, "a": 0x1E, "s": 0x1F, "d": 0x20, "e": 0x12, "space": 0x39, "shift": 0x2A, "ctrl": 0x1D, "esc": 0x01, "q": 0x10, "r": 0x13, "f": 0x21, "1": 0x02, "2": 0x03, "3": 0x04, "4": 0x05}
 BUTTONS = {"left": (0x2, 0x4), "right": (0x8, 0x10), "middle": (0x20, 0x40)}
 WHEEL, HWHEEL = 0x800, 0x1000
 MODS = {"ctrl": 0x11, "alt": 0x12, "shift": 0x10, "win": 0x5B}
@@ -191,6 +192,24 @@ def keep_awake(display=False):
 def wake_display():
     _send(INPUT(type=0, mi=MOUSEINPUT(1, 0, 0, 0x1, 0, 0)))
     _send(INPUT(type=0, mi=MOUSEINPUT(-1, 0, 0, 0x1, 0, 0)))
+
+
+def folders():
+    """The user's own folders, also when OneDrive has moved them."""
+    found = {}
+    for name, guid in (("Skrivbord", "B4BFCC3A-DB2C-424C-B029-7FE99A87C641"),
+                       ("Hämtade filer", "374DE290-123F-4565-9164-39C4925E467B"),
+                       ("Dokument", "FDD39AD0-238F-46AF-ADB4-6C85480369C7"),
+                       ("Bilder", "33E28130-4E1E-4676-835A-98395C3BC3BB"),
+                       ("Videor", "18989B1D-99B5-455B-841C-AB7C74E4DDFC"),
+                       ("Musik", "4BD8D571-6D19-48D3-BE97-422220080E43")):
+        path = ctypes.c_wchar_p()
+        code = uuid.UUID(guid).bytes_le
+        if ctypes.windll.shell32.SHGetKnownFolderPath(code, 0, None, ctypes.byref(path)) == 0:
+            if os.path.isdir(path.value):
+                found[name] = path.value
+        ctypes.windll.ole32.CoTaskMemFree(path)
+    return found
 
 
 def browsers():

@@ -7,10 +7,27 @@ if not exist "server.py" goto :notunpacked
 set "DATA=%LOCALAPPDATA%\Fjarrstyr"
 set "VPY=%DATA%\venv\Scripts\python.exe"
 if not exist "%DATA%" mkdir "%DATA%"
+set "FJARRSTYR_START=1"
+
+rem An update has prepared new libraries: put them in place of the old ones.
+if not exist "%DATA%\venv-ny\klar.txt" goto :libraries
+if exist "%DATA%\venv-forra" rmdir /s /q "%DATA%\venv-forra"
+set TRIES=0
+:swap
+move "%DATA%\venv" "%DATA%\venv-forra" >nul 2>&1
+if not exist "%DATA%\venv" goto :swapped
+set /a TRIES+=1
+if %TRIES% geq 15 goto :libraries
+ping -n 2 127.0.0.1 >nul
+goto :swap
+:swapped
+move "%DATA%\venv-ny" "%DATA%\venv" >nul
+del "%DATA%\venv\klar.txt"
+:libraries
 
 rem Installed already, with the same library versions? Then just start.
 if not exist "%VPY%" goto :install
-fc /b requirements.txt "%DATA%\requirements.txt" >nul 2>&1
+"%VPY%" -c "import sys; a, b = (open(f, 'rb').read() for f in sys.argv[1:]); sys.exit(a != b)" requirements.txt "%DATA%\requirements.txt" >nul 2>&1
 if errorlevel 1 goto :install
 goto :run
 
@@ -35,11 +52,25 @@ if errorlevel 1 goto :failed
 copy /y requirements.txt "%DATA%\requirements.txt" >nul
 
 :run
-"%VPY%" server.py %*
-echo.
-echo   Fjarrstyr har stangts.
-pause
-exit /b
+rem Windows reads this block in one go, so the file may be replaced while the program runs.
+(
+  "%VPY%" server.py %*
+  if errorlevel 42 if not errorlevel 43 "%~f0" %*
+  if errorlevel 1 if exist "%DATA%\uppdaterad.txt" (
+    echo.
+    echo   Den nya versionen startade inte. Gar tillbaka till den forra...
+    move /y "%DATA%\uppdaterad.txt" "%DATA%\misslyckad.txt" >nul
+    if exist "%DATA%\venv-forra" rmdir /s /q "%DATA%\venv"
+    if exist "%DATA%\venv-forra" move "%DATA%\venv-forra" "%DATA%\venv" >nul
+    xcopy "%DATA%\forra" . /e /y /q >nul
+    copy /y "%DATA%\forra\requirements.txt" "%DATA%\requirements.txt" >nul
+    "%~f0" %*
+  )
+  echo.
+  echo   Fjarrstyr har stangts.
+  pause
+  exit /b
+)
 
 :findpython
 set "PY="

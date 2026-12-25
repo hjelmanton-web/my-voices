@@ -8,6 +8,7 @@ let cursor = null;                         // mouse pointer, 0..1
 let view = { zoom: 1, x: 0, y: 0 };        // x, y: pan in CSS pixels from centred
 let quality = localStorage.getItem('quality') || 'mid';
 const mods = new Set();
+let version = 0;
 let monitor = Number(localStorage.getItem('monitor')) || 0, monitors = 1;
 
 // ---------- connection ----------
@@ -27,7 +28,11 @@ async function start() {
   if (res.status === 401) { localStorage.removeItem('paired'); $('app').hidden = true; $('pair').hidden = false; return; }
   if (!res.ok) return again();
   if (ws) return;
-  showPrograms((await res.json()).program);
+  const me = await res.json();
+  // The computer has been updated: get the new app too.
+  if (version && me.version !== version) return location.reload();
+  version = me.version;
+  showPrograms(me.program);
   localStorage.setItem('paired', '1');
   $('pair').hidden = true; $('app').hidden = false;
   connect();
@@ -239,6 +244,7 @@ function decode(data) {
   });
 }
 function onInfo(m) {
+  if (m.t === 'update') onUpdate(m);
   if (m.t === 'offer') onOffer(m);
   if (m.t === 'candidate') onCandidate(m);
   if (m.t === 'call_ended') { stopCall(); draw(); }
@@ -482,6 +488,7 @@ function setGame(on) {
   localStorage.setItem('game', on ? '1' : '');
   $('game').setAttribute('aria-pressed', on);
   $('mouse').classList.toggle('game', on);
+  $('esc').hidden = !on || $('mouse').hidden;
 }
 $('game').onclick = () => setGame(!stick.game);
 setGame(!!localStorage.getItem('game'));
@@ -685,10 +692,97 @@ document.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => {
   document.querySelectorAll('[data-tab]').forEach((o) => {
     const on = o === b && open;
     o.setAttribute('aria-pressed', on);
-    if (o.dataset.tab === 'mouse') { $('mouse').hidden = $('game').hidden = !on; $('app').classList.toggle('mouse', on); }
+    if (o.dataset.tab === 'mouse') { $('mouse').hidden = $('game').hidden = !on; $('app').classList.toggle('mouse', on); $('esc').hidden = !on || !stick.game; }
     else $('p-' + o.dataset.tab).hidden = !on;
+    if (o.dataset.tab === 'files' && on) showFiles();
   });
 });
+
+// ---------- files ----------
+const oldApp = /; wv\)/.test(navigator.userAgent) && !/FjarrstyrApp/.test(navigator.userAgent);
+let place = [];                            // folder, then the folders within it
+$('oldApp').hidden = !oldApp; $('files').hidden = oldApp;
+$('appAddress').textContent = `${location.host}/app`;
+function sizeText(n) {
+  if (n < 1e6) return `${Math.max(1, Math.round(n / 1e3))} kB`;
+  return `${(n < 1e9 ? n / 1e6 : n / 1e9).toFixed(1).replace('.', ',')} ${n < 1e9 ? 'MB' : 'GB'}`;
+}
+function query(names) { return names.length ? `?${new URLSearchParams({ folder: names[0], path: names.slice(1).join('/') })}` : ''; }
+function row(name, small, onclick) {
+  const b = document.createElement('button'), n = document.createElement('span'), s = document.createElement('small');
+  n.textContent = name; s.textContent = small; b.append(n, s); b.onclick = onclick;
+  return b;
+}
+async function showFiles(next = place) {
+  if (oldApp) return;
+  let found;
+  try {
+    const res = await fetch('/api/files' + query(next));
+    if (!res.ok) throw new Error();
+    found = await res.json();
+  } catch { $('sending').textContent = 'Det gick inte att öppna mappen.'; return; }
+  place = next;
+  const title = document.createElement('span');
+  title.textContent = place.join(' › ') || 'Välj en mapp';
+  fill($('where'), [...(place.length ? [button('Tillbaka', () => showFiles(place.slice(0, -1)))] : []), title]);
+  const rows = found.folders.map((n) => row(n, '›', () => showFiles([...place, n])));
+  found.files.forEach((f) => rows.push(row(f.name, sizeText(f.size), () => {
+    const a = document.createElement('a');
+    a.href = '/api/file' + query([...place, f.name]); a.download = f.name;
+    document.body.append(a); a.click(); a.remove();
+    $('sending').textContent = `Hämtar ${f.name} till mobilens mapp för hämtade filer.`;
+  })));
+  if (found.more) rows.push(Object.assign(document.createElement('p'), { textContent: 'Bara de 500 senaste visas.' }));
+  if (!rows.length) rows.push(Object.assign(document.createElement('p'), { textContent: 'Mappen är tom.' }));
+  fill($('listing'), rows);
+}
+$('pick').onclick = () => $('picked').click();
+function upload(file, onProgress) {
+  return new Promise((ok, fail) => {
+    const x = new XMLHttpRequest();
+    x.open('POST', '/api/upload?' + new URLSearchParams({ name: file.name }));
+    x.upload.onprogress = (e) => onProgress(e.loaded / (e.total || 1));
+    x.onload = () => (x.status === 200 ? ok(JSON.parse(x.responseText).name) : fail(x.status));
+    x.onerror = x.onabort = () => fail(0);
+    x.send(file);
+  });
+}
+$('picked').onchange = async () => {
+  const files = [...$('picked').files], say = (t) => { $('sending').textContent = t; };
+  $('picked').value = '';
+  if (!files.length) return;
+  $('pick').disabled = true;
+  let done = 0;
+  try {
+    for (const f of files) {
+      const which = files.length > 1 ? ` (${done + 1} av ${files.length})` : '';
+      await upload(f, (p) => say(`Skickar ${f.name}${which}: ${Math.floor(p * 100)} %. Låt appen vara öppen.`));
+      done++;
+    }
+    say(files.length > 1 ? `Klart. ${done} filer ligger i Hämtade filer på datorn.` : 'Klart. Filen ligger i Hämtade filer på datorn.');
+  } catch (status) {
+    say(`${files[done].name} kom inte fram${status === 507 ? ', disken på datorn är nästan full' : ''}. Försök igen.`);
+  }
+  $('pick').disabled = false;
+  if (place.length) showFiles();
+};
+
+// ---------- new versions ----------
+let newVersion = false;
+function onUpdate(m) {
+  newVersion = m.latest > m.current && m.possible;
+  $('version').textContent = m.note || (m.latest > m.current
+    ? `Version ${m.latest} finns. ${m.news}${m.possible ? '' : ' Starta Fjärrstyr med Starta.bat för att kunna uppdatera härifrån.'}`
+    : `Du har version ${m.current}.`);
+  $('update').textContent = newVersion ? `Uppdatera till version ${m.latest}` : 'Sök efter ny version';
+  $('update').classList.toggle('primary', newVersion);
+  $('update').disabled = m.busy;
+  document.querySelector('[data-tab=more]').textContent = newVersion ? 'Mer •' : 'Mer';
+}
+$('update').onclick = () => {
+  if (!newVersion) { $('version').textContent = 'Söker…'; send({ t: 'update', install: false }); return; }
+  if (confirm('Uppdatera Fjärrstyr på datorn? Bilden försvinner en kort stund när programmet startar om.')) send({ t: 'update', install: true });
+};
 
 // ---------- pairing ----------
 $('pairForm').onsubmit = async (e) => {

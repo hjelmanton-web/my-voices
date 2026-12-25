@@ -23,8 +23,10 @@ from aiohttp import WSMsgType, web
 
 import video
 from auth import Auth
+from files import Files
 from share import Shares, candidate_for, without_candidates
 from sound import Sound, clock
+from update import RESTART, Updater, installed
 
 HERE = Path(__file__).resolve().parent
 WEB = HERE / "web"
@@ -48,7 +50,7 @@ MAX_TEXT = 5000
 STICK_SPEED = 0.8  # screen widths per second with the joystick at its edge
 STICK_SCROLL = 2400  # wheel units per second, one notch is 120
 STICK_SILENCE = 0.6  # stop when the phone has been quiet this long (it repeats while held)
-GAME_KEYS = {"w", "a", "s", "d", "e", "space", "shift"}
+GAME_KEYS = {"w", "a", "s", "d", "e", "space", "shift", "ctrl", "esc", "q", "r", "f", "1", "2", "3", "4"}
 DEFAULT_CONFIG = {
     "port": 8765,
     "program": [
@@ -66,6 +68,8 @@ CONFIG = web.AppKey("config", dict)
 HOSTS = web.AppKey("hosts", set)
 SESSIONS = web.AppKey("sessions", set)
 SOUND = web.AppKey("sound", Sound)
+JOBS = web.AppKey("jobs", set)
+UPDATER = web.AppKey("updater", Updater)
 SHARES = web.AppKey("shares", Shares)
 TAILSCALE_IP = web.AppKey("tailscale_ip", list)
 
@@ -115,7 +119,24 @@ async def index(request):
 async def me(request):
     if not paired(request):
         raise web.HTTPUnauthorized()
-    return web.json_response({"program": [p["namn"] for p in request.app[CONFIG]["program"]]})
+    return web.json_response({"program": [p["namn"] for p in request.app[CONFIG]["program"]],
+                              "version": request.app[UPDATER].current})
+
+
+def for_paired(handler, change=False):
+    async def checked(request):
+        if change and not same_origin(request):
+            raise web.HTTPForbidden()
+        if not paired(request):
+            raise web.HTTPUnauthorized()
+        return await handler(request)
+    return checked
+
+
+async def android_app(request):
+    return web.FileResponse(HERE / "Fjarrstyr.apk", headers={
+        "Content-Type": "application/vnd.android.package-archive",
+        "Content-Disposition": "attachment; filename=Fjarrstyr.apk"})
 
 
 async def pair(request):
@@ -306,6 +327,7 @@ class Session:
         self.pc.wake_display()
         stream = asyncio.create_task(self.stream())
         try:
+            await self.ws.send_json(self.app[UPDATER].state())
             async for msg in self.ws:
                 if msg.type != WSMsgType.TEXT:
                     continue
@@ -415,6 +437,10 @@ class Session:
                 mon, (x, y) = self.monitor(), self.pc.cursor()
                 if not (0 <= x - mon["left"] < mon["width"] and 0 <= y - mon["top"] < mon["height"]):
                     self.move({"x": 0.5, "y": 0.5})
+        elif t == "update":
+            updater = self.app[UPDATER]
+            self.app[JOBS].add(job := asyncio.create_task(updater.install() if m["install"] else updater.look(True)))
+            job.add_done_callback(self.app[JOBS].discard)
         elif t == "call":
             self.wants_call = bool(m["on"])
             self.start_call()
@@ -626,6 +652,17 @@ class Session:
 
 # ---------- start ----------
 
+def tell_all(app, message):
+    async def tell(session):
+        try:
+            await session.ws.send_json(message)
+        except ConnectionError:
+            pass
+    for session in app[SESSIONS]:
+        app[JOBS].add(job := asyncio.create_task(tell(session)))
+        job.add_done_callback(app[JOBS].discard)
+
+
 def make_app(auth, pc, config, hosts=(), data=None):
     app = web.Application(middlewares=[guard], client_max_size=4096)
     app[AUTH], app[PC], app[CONFIG] = auth, pc, config
@@ -634,10 +671,17 @@ def make_app(auth, pc, config, hosts=(), data=None):
     app[SOUND] = Sound(pc.record_sound)
     app[SHARES] = Shares(pc, int(config["port"]), data or Path(tempfile.gettempdir()))
     app[TAILSCALE_IP] = []
+    app[JOBS] = set()
+    app[UPDATER] = Updater(data or Path(tempfile.gettempdir()), lambda state: tell_all(app, state))
+    files = Files(pc.folders)
     app.on_response_prepare.append(add_headers)
     app.router.add_get("/", index)
     app.router.add_get("/api/me", me)
     app.router.add_post("/api/pair", pair)
+    app.router.add_get("/app", android_app)
+    app.router.add_get("/api/files", for_paired(files.list))
+    app.router.add_get("/api/file", for_paired(files.get))
+    app.router.add_post("/api/upload", for_paired(files.receive, change=True))
     app.router.add_get("/ws", websocket)
     app.router.add_get("/sound", sound)
     app.router.add_get("/share", share)
@@ -746,17 +790,39 @@ async def serve(pc, config, devices):
     pc.keep_awake()
     print("\n  FJÄRRSTYR är igång. Låt fönstret vara öppet, minimera det gärna.\n")
     show_code(auth.code)
+    updater = app[UPDATER]
+    jobs = [asyncio.create_task(c) for c in (follow_tailscale(app, runner, port), updater.follow(), updater.restart.wait())]
     try:
-        await follow_tailscale(app, runner, port)
+        while not jobs[2].done():
+            done, _ = await asyncio.wait([j for j in jobs if not j.done()], return_when=asyncio.FIRST_COMPLETED)
+            if jobs[0] in done:
+                jobs[0].result()
     finally:
+        for job in jobs:
+            job.cancel()
         await runner.cleanup()
+    return RESTART
+
+
+def try_out():
+    """Run by the version before this one, before it lets this one take over."""
+    import windows
+
+    async def build():
+        with tempfile.TemporaryDirectory() as folder:
+            make_app(Auth(Path(folder) / "m.json", lambda code: None), windows, DEFAULT_CONFIG, data=Path(folder))
+    asyncio.run(build())
+    print("ok", installed()["version"])
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--glom-alla", action="store_true", help="koppla bort alla mobiler")
     parser.add_argument("--android", action="store_true", help="gör appen installerbar i Android")
+    parser.add_argument("--prova", action="store_true", help="kolla att allt går att ladda, och avsluta")
     args = parser.parse_args()
+    if args.prova:
+        return try_out()
     data = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Fjarrstyr"
     data.mkdir(parents=True, exist_ok=True)
     devices = data / "mobiler.json"
@@ -773,7 +839,7 @@ def main():
     import windows
     windows.init()
     try:
-        asyncio.run(serve(windows, config, devices))
+        sys.exit(asyncio.run(serve(windows, config, devices)))
     except KeyboardInterrupt:
         pass
 

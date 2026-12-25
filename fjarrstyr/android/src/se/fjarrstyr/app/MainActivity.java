@@ -1,12 +1,19 @@
 package se.fjarrstyr.app;
 
+import android.Manifest;
 import android.app.Activity;
+import android.app.DownloadManager;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
 import android.net.http.SslError;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
@@ -18,7 +25,10 @@ import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
+import android.webkit.DownloadListener;
+import android.webkit.MimeTypeMap;
 import android.webkit.SslErrorHandler;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -32,6 +42,7 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 /** Asks for the PC's address once, then shows the app that the PC serves. */
 public class MainActivity extends Activity {
@@ -49,6 +60,9 @@ public class MainActivity extends Activity {
     private TextView message;
     private Button connect;
     private boolean loading;
+    private ValueCallback<Uri[]> picking;  // the page waits for files from the phone
+    private String waitingDownload;
+    private static final int PICK = 1, STORAGE = 2;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -219,7 +233,27 @@ public class MainActivity extends Activity {
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
         s.setTextZoom(100);
-        w.setWebChromeClient(new WebChromeClient());  // needed for confirm()
+        s.setUserAgentString(s.getUserAgentString() + " FjarrstyrApp/2");  // tells the page that files work
+        w.setWebChromeClient(new WebChromeClient() {  // also needed for confirm()
+            @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> done, FileChooserParams p) {
+                if (picking != null) picking.onReceiveValue(null);
+                picking = done;
+                Intent pick = new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                try {
+                    startActivityForResult(pick, PICK);
+                } catch (ActivityNotFoundException e) {
+                    picking = null;
+                    return false;
+                }
+                return true;
+            }
+        });
+        w.setDownloadListener(new DownloadListener() {
+            @Override public void onDownloadStart(String url, String agent, String disposition, String type, long size) {
+                download(url);
+            }
+        });
         w.setWebViewClient(new WebViewClient() {
             @SuppressWarnings("deprecation")
             @Override public boolean shouldOverrideUrlLoading(WebView v, String url) {
@@ -241,6 +275,62 @@ public class MainActivity extends Activity {
             }
         });
         return w;
+    }
+
+    // ---------- files ----------
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        if (request != PICK || picking == null) return;
+        Uri[] files = null;
+        if (result == RESULT_OK && data != null) {
+            ClipData many = data.getClipData();
+            if (many != null) {
+                files = new Uri[many.getItemCount()];
+                for (int i = 0; i < files.length; i++) files[i] = many.getItemAt(i).getUri();
+            } else if (data.getData() != null) {
+                files = new Uri[] {data.getData()};
+            }
+        }
+        picking.onReceiveValue(files);
+        picking = null;
+    }
+
+    /** Lets Android fetch a file from the PC into the phone's Downloads folder. */
+    private void download(String url) {
+        if (!url.startsWith(prefs.getString("address", "") + "/api/file?")) return;
+        if (Build.VERSION.SDK_INT < 29
+                && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            waitingDownload = url;
+            requestPermissions(new String[] {Manifest.permission.WRITE_EXTERNAL_STORAGE}, STORAGE);
+            return;
+        }
+        String path = Uri.parse(url.replace("+", "%20")).getQueryParameter("path");
+        String name = path == null ? "" : path.substring(path.lastIndexOf('/') + 1);
+        if (name.isEmpty()) return;
+        try {
+            DownloadManager.Request r = new DownloadManager.Request(Uri.parse(url));
+            String cookie = CookieManager.getInstance().getCookie(url);
+            if (cookie != null) r.addRequestHeader("Cookie", cookie);
+            int dot = name.lastIndexOf('.');
+            String type = dot < 0 ? null
+                    : MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substring(dot + 1).toLowerCase());
+            if (type != null) r.setMimeType(type);
+            r.setTitle(name);
+            r.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            r.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
+            ((DownloadManager) getSystemService(DOWNLOAD_SERVICE)).enqueue(r);
+            Toast.makeText(this, "Hämtar " + name, Toast.LENGTH_SHORT).show();
+        } catch (RuntimeException e) {
+            Toast.makeText(this, "Det gick inte att hämta filen.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] names, int[] results) {
+        String url = waitingDownload;
+        waitingDownload = null;
+        if (request == STORAGE && url != null && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+            download(url);
+        }
     }
 
     // ---------- lifecycle ----------

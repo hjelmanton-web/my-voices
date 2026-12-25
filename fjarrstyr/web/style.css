@@ -33,8 +33,8 @@ input, textarea { width: 100%; padding: 10px 12px; border: 1px solid var(--line)
 
 /* Mouse controls: thumbs at the sides, the picture stays touchable between them. */
 #mouse { pointer-events: none; user-select: none; -webkit-user-select: none; }
-.stick, #wheel, #clicks, #gameKeys { position: absolute; bottom: 14px; pointer-events: auto; }
-.stick, #wheel, #clicks button, #gameKeys button { touch-action: none; }
+.stick, #wheel, #clicks, #gameKeys, #gameLeft, #gameRight { position: absolute; bottom: 14px; pointer-events: auto; }
+.stick, #wheel, #clicks button, #mouse [data-hold], #esc { touch-action: none; }
 .stick { left: 14px; width: 140px; height: 140px; border-radius: 50%; border: 2px solid var(--line);
   background: rgba(31, 36, 44, .72); }
 .knob { position: absolute; left: 50%; top: 50%; width: 60px; height: 60px; margin: -30px 0 0 -30px;
@@ -47,11 +47,11 @@ input, textarea { width: 100%; padding: 10px 12px; border: 1px solid var(--line)
 #clicks { right: 14px; width: 92px; height: 140px; display: flex; flex-direction: column; }
 #clicks button { flex: 1; padding: 4px; margin-top: 8px; }
 #clicks button:first-child { margin-top: 0; }
-#clicks button, #gameKeys button { background: rgba(46, 53, 64, .85); }
-#clicks button.on, #gameKeys button.on { background: var(--accent); color: #1c1600; }
+#clicks button, #mouse [data-hold] { background: rgba(46, 53, 64, .85); }
+#clicks button.on, #mouse [data-hold].on, #esc.on { background: var(--accent); color: #1c1600; }
 
 /* WASD mode: walk with the left thumb, look with the right. */
-#walk, #gameKeys { display: none; }
+#walk, #gameKeys, #gameLeft, #gameRight { display: none; }
 #walk i { position: absolute; font-style: normal; font-size: 14px; color: var(--dim); width: 20px; text-align: center; }
 #walk i:nth-of-type(1) { left: 58px; top: 6px; }
 #walk i:nth-of-type(2) { left: 6px; top: 58px; }
@@ -61,7 +61,11 @@ input, textarea { width: 100%; padding: 10px 12px; border: 1px solid var(--line)
 #mouse.game #stick { left: auto; right: 14px; }
 #mouse.game #wheel { right: 162px; }
 #mouse.game #gameKeys { display: flex; left: 14px; bottom: 162px; width: 180px; }
-#gameKeys button { flex: 1; padding: 4px; margin-right: 6px; font-size: 15px; }
+#mouse.game #gameLeft, #mouse.game #gameRight { display: flex; bottom: 218px; }
+#gameLeft { left: 14px; width: 180px; }
+#gameRight { right: 14px; width: 172px; }
+#mouse [data-hold] { flex: 1; min-width: 0; height: 48px; padding: 0; margin-right: 6px; font-size: 15px; }
+#gameRight button { margin: 0 0 0 6px !important; }
 #mouse.game #clicks { flex-direction: row-reverse; bottom: 162px; width: 172px; height: 48px; }
 #mouse.game #clicks button { margin: 0 0 0 6px; font-size: 14px; }
 
@@ -77,16 +81,36 @@ input, textarea { width: 100%; padding: 10px 12px; border: 1px solid var(--line)
 .keys button { padding: 8px 2px; }
 #p-buttons .keys, #p-more .keys { grid-template-columns: repeat(3, 1fr); }
 #stats { margin: 8px 0 0; color: var(--dim); font-variant-numeric: tabular-nums; }
+#update { width: 100%; }
+#version, #sending { margin: 0 0 8px; }
+#sending:empty { display: none; }
+#pick { width: 100%; }
+#where { display: flex; align-items: center; margin-bottom: 6px; }
+#where button { margin-right: 8px; }
+#listing button { display: flex; align-items: center; width: 100%; margin-bottom: 6px; text-align: left; }
+#listing span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#listing small { margin-left: 8px; color: var(--dim); }
 #lock { width: 100%; color: var(--danger); }
-nav { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 8px; padding-top: 8px;
+nav { display: grid; grid-template-columns: repeat(5, auto); gap: 6px; margin-top: 8px; padding-top: 8px;
   border-top: 1px solid var(--line); }
+
+@media (max-width: 400px) {
+  nav button { padding: 8px 0; font-size: 14px; }
+  #mouse.game .stick { width: 126px; height: 126px; }
+  #mouse.game #walk i:nth-of-type(odd) { left: 51px; }
+  #mouse.game #walk i:nth-of-type(even) { top: 51px; }
+  #mouse.game #wheel { right: 146px; height: 126px; }
+  #mouse.game #gameKeys, #mouse.game #gameLeft, #mouse.game #clicks, #mouse.game #gameRight { width: calc(50% - 18px); }
+  #mouse.game #clicks button { font-size: 12px; }
+}
 
 @media (orientation: landscape) and (max-height: 520px) {
   #app { flex-direction: row; }
   #panel { width: 290px; display: flex; flex-direction: column; }
   #panel section { flex: 1; max-height: none; }
   .keys { grid-template-columns: repeat(4, 1fr); }
-  nav button { padding: 8px 2px; }
+  nav { gap: 3px; }
+  nav button { padding: 8px 2px; font-size: 14px; }
   #app.mouse #panel { width: 92px; }
   #app.mouse nav { flex: 1; grid-template-columns: 1fr; margin: 0; padding: 0; border: 0; }
 }

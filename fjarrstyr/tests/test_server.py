@@ -1,17 +1,21 @@
 import audioop
 import json
 import math
+import shutil
 import struct
 import sys
 import time
+import zipfile
 from pathlib import Path
 
 import pytest
 from aiohttp import WSServerHandshakeError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import files
 import server
 import share
+import update
 from auth import MAX_FAILS, PAUSE_SECONDS, Auth
 
 
@@ -43,6 +47,7 @@ class FakePC:
         self.calls = []
         self.locked = False
         self.at = 0, 0
+        self.places = {}
 
     def record_sound(self, rate, frames):
         """A tone to the left, a quieter one to the right, then silence, then again."""
@@ -52,6 +57,9 @@ class FakePC:
                 yield tone(i * frames, frames, rate)
             else:
                 yield bytes(frames * 4)
+
+    def folders(self):
+        return self.places
 
     def is_locked(self):
         return self.locked
@@ -259,7 +267,7 @@ async def test_locked_screen_is_reported(client, auth, pc):
     pc.locked = True
     await do_pair(client, auth)
     ws = await client.ws_connect("/ws", headers=origin(client))
-    assert (await ws.receive_json())["problem"] == "locked"
+    assert (await info(ws, "state"))["problem"] == "locked"
 
 
 async def test_capture_failure_is_not_called_locked_and_recovers(client, auth, monkeypatch):
@@ -268,9 +276,9 @@ async def test_capture_failure_is_not_called_locked_and_recovers(client, auth, m
     monkeypatch.setattr(FakeScreen, "shot", broken)
     await do_pair(client, auth)
     ws = await client.ws_connect("/ws", headers=origin(client))
-    assert (await ws.receive_json())["problem"] == "capture"
+    assert (await info(ws, "state"))["problem"] == "capture"
     monkeypatch.undo()
-    assert (await ws.receive_json(timeout=5))["problem"] is None
+    assert (await info(ws, "state"))["problem"] is None
     await picture(ws)
 
 
@@ -306,7 +314,7 @@ async def test_through_tailscale_https(aiohttp_client, pc, auth):
     assert r.status == 200 and "Secure" in r.headers["Set-Cookie"]
     token = r.cookies[server.COOKIE].value
     ws = await client.ws_connect("/ws", headers={**headers, "Cookie": f"{server.COOKIE}={token}"})
-    assert (await ws.receive_json())["t"] == "state"
+    await info(ws, "state")
 
 
 def test_serve_status():
@@ -608,3 +616,174 @@ async def test_failing_call_keeps_the_pictures(client, auth, shares):
     await phone.send_json({"t": "quality", "value": "low"})
     await picture(phone)
     assert shares.join(None, 0, [1]) is None  # no new attempt for a while
+
+
+# ---------- files ----------
+
+@pytest.fixture
+def home(pc, tmp_path):
+    for name in ("Hämtade filer", "Dokument"):
+        (tmp_path / "home" / name).mkdir(parents=True)
+        pc.places[name] = str(tmp_path / "home" / name)
+    (tmp_path / "home" / "secret.txt").write_text("no")
+    docs = tmp_path / "home" / "Dokument"
+    (docs / "Räkningar").mkdir()
+    (docs / "Räkningar" / "el & vatten.pdf").write_bytes(b"pdf" * 100)
+    (docs / ".hidden").write_text("x")
+    return tmp_path / "home"
+
+
+async def test_files_need_pairing(client, auth, home):
+    for path in ("/api/files", "/api/files?folder=Dokument", "/api/file?folder=Dokument&path=a"):
+        assert (await client.get(path)).status == 401
+    assert (await client.post("/api/upload?name=a", data=b"x", headers=origin(client))).status == 401
+    await do_pair(client, auth)
+    assert (await client.post("/api/upload?name=a", data=b"x", headers={"Origin": "http://evil.example"})).status == 403
+    assert not list((home / "Hämtade filer").iterdir())
+
+
+async def test_browse_and_download(client, auth, home):
+    await do_pair(client, auth)
+    assert (await (await client.get("/api/files")).json())["folders"] == ["Hämtade filer", "Dokument"]
+    assert (await (await client.get("/api/files?folder=Dokument")).json()) == {
+        "folders": ["Räkningar"], "files": [], "more": False}
+    r = await client.get("/api/files", params={"folder": "Dokument", "path": "Räkningar"})
+    assert (await r.json())["files"] == [{"name": "el & vatten.pdf", "size": 300}]
+    r = await client.get("/api/file", params={"folder": "Dokument", "path": "Räkningar/el & vatten.pdf"})
+    assert await r.read() == b"pdf" * 100 and r.headers["Content-Disposition"].startswith("attachment")
+
+
+async def test_files_outside_the_folders_are_refused(client, auth, home):
+    (home / "Dokument" / "link").symlink_to(home)
+    await do_pair(client, auth)
+    for path in ("../secret.txt", "/etc/passwd", "link/secret.txt", "Räkningar/../../secret.txt", "..\\secret.txt",
+                 "C:\\x", "a:b"):
+        r = await client.get("/api/file", params={"folder": "Dokument", "path": path})
+        assert r.status == 404, path
+    assert (await client.get("/api/files?folder=Annat")).status == 404
+
+
+async def test_upload(client, auth, home):
+    await do_pair(client, auth)
+    data = bytes(range(256)) * 5000  # far more than an ordinary request may hold
+    for wanted in ("bild.jpg", "bild (2).jpg"):  # never replaces a file
+        r = await client.post("/api/upload", params={"name": "../../bild.jpg"}, data=data, headers=origin(client))
+        assert (await r.json())["name"] == wanted
+        assert (home / "Hämtade filer" / wanted).read_bytes() == data
+
+
+async def test_half_an_upload_leaves_nothing(client, auth, home):
+    await do_pair(client, auth)
+    cookie = next(iter(client.session.cookie_jar))
+    reader, writer = await server.asyncio.open_connection("127.0.0.1", client.port)
+    writer.write(f"POST /api/upload?name=a.bin HTTP/1.1\r\nHost: 127.0.0.1:{client.port}\r\nContent-Length: 9000000\r\n"
+                 f"Origin: http://127.0.0.1:{client.port}\r\nCookie: {cookie.key}={cookie.value}\r\n\r\n".encode() + b"x" * 300000)
+    await writer.drain()
+    folder = home / "Hämtade filer"
+    await until(lambda: list(folder.iterdir()))
+    writer.close()
+    await until(lambda: not list(folder.iterdir()))
+
+
+def test_safe_names():
+    assert files.safe_name("a/b\\c?.txt") == "c_.txt"
+    assert files.safe_name("CON.txt") == "_CON.txt"
+    assert files.safe_name("x. . ") == "x"
+    assert files.safe_name("..") == "fil"
+    assert files.safe_name("å" * 300 + ".jpeg").endswith(".jpeg") and len(files.safe_name("å" * 300 + ".jpeg")) == 150
+
+
+# ---------- updates ----------
+
+def release(path, version, server_code="import sys; sys.exit(0)", extra=()):
+    with zipfile.ZipFile(path, "w") as z:
+        for name, text in (("version.json", json.dumps({"version": version, "news": "nytt"})), ("server.py", server_code),
+                           ("requirements.txt", "same"), ("web/app.js", "new"), ("tests/x.py", "no"), *extra):
+            z.writestr(f"my-voices-x/fjarrstyr/{name}", text)
+        z.writestr("my-voices-x/index.html", "not ours")
+
+
+@pytest.fixture
+def old(tmp_path, monkeypatch):
+    here = tmp_path / "app"
+    (here / "web").mkdir(parents=True)
+    for name, text in (("version.json", '{"version": 1}'), ("server.py", "old"), ("requirements.txt", "same"),
+                       ("web/app.js", "old"), ("config.json", "mine")):
+        (here / name).write_text(text)
+    monkeypatch.setattr(update, "HERE", here)
+    monkeypatch.setenv("FJARRSTYR_START", "1")
+    data, archive, told = tmp_path / "data", tmp_path / "r.zip", []
+    data.mkdir()
+
+    def fetch(url, target=None):
+        assert url.startswith("https://")
+        if target is None:
+            return zipfile.ZipFile(archive).read("my-voices-x/fjarrstyr/version.json")
+        shutil.copy(archive, target)
+    monkeypatch.setattr(update, "fetch", fetch)
+    monkeypatch.setattr(update, "installed", lambda folder=here: json.loads((Path(folder) / "version.json").read_text()))
+    return here, data, archive, told, update.Updater(data, told.append)
+
+
+async def test_update(old):
+    here, data, archive, told, updater = old
+    release(archive, 2)
+    await updater.look()
+    assert told[-1]["latest"] == 2 and told[-1]["possible"] and not updater.restart.is_set()
+    await updater.install()
+    assert updater.restart.is_set()
+    assert (here / "web/app.js").read_text() == "new" and (here / "config.json").read_text() == "mine"
+    assert not (here / "tests").exists() and not (here / "index.html").exists()
+    assert (data / "forra/web/app.js").read_text() == "old" and (data / "uppdaterad.txt").exists()
+    update.settle(data)
+    assert not (data / "forra").exists() and not (data / "uppdaterad.txt").exists()
+
+
+async def test_cleaning_up_does_not_disturb_an_update(old, monkeypatch):
+    here, data, archive, told, updater = old
+    release(archive, 2)
+    real = update.run
+
+    def slow(*args, **kwargs):
+        time.sleep(0.3)
+        return real(*args, **kwargs)
+    monkeypatch.setattr(update, "run", slow)
+    job = server.asyncio.create_task(updater.install())
+    await server.asyncio.sleep(0.15)
+    await updater.settle()  # what happens 15 seconds after the start
+    await job
+    assert updater.restart.is_set() and (data / "forra").exists() and (data / "uppdaterad.txt").exists()
+
+
+@pytest.mark.parametrize("version, code", [(2, "import nothing_like_this"), (1, "")])
+async def test_bad_update_changes_nothing(old, version, code):
+    here, data, archive, told, updater = old
+    release(archive, version, code)
+    await updater.install()
+    assert not updater.restart.is_set() and not told[-1]["busy"] and "gick inte" in told[-1]["note"]
+    assert (here / "server.py").read_text() == "old" and not (data / "uppdaterad.txt").exists()
+
+
+async def test_version_that_did_not_start_is_not_offered_again(old):
+    here, data, archive, told, _ = old
+    (data / "misslyckad.txt").write_text("2")
+    updater = update.Updater(data, told.append)
+    release(archive, 2)
+    await updater.look(True)
+    assert told[-1]["latest"] == 1 and "startade inte" in told[-1]["note"]
+    release(archive, 3)
+    await updater.look()
+    assert told[-1]["latest"] == 3 and not told[-1]["note"]
+
+
+def test_update_stays_in_its_folder(tmp_path):
+    release(tmp_path / "r.zip", 2, extra=[("../../../evil.txt", "x")])
+    with pytest.raises(ValueError):
+        update.unpack(tmp_path / "r.zip", tmp_path / "ny")
+    assert not (tmp_path / "evil.txt").exists() and not (tmp_path.parent / "evil.txt").exists()
+
+
+async def test_new_phone_app_can_be_fetched_without_pairing(client):
+    r = await client.get("/app")
+    assert r.status == 200 and (await r.read())[:2] == b"PK"
+    assert "Fjarrstyr.apk" in r.headers["Content-Disposition"]

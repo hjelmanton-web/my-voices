@@ -32,15 +32,18 @@ Testa sedan med wifi avstängt i mobilen, så vet du att det fungerar hemifrån.
 
 - **Direkt på bilden:** tryck för att klicka, dra för att scrolla, håll in för högerklick, håll in och dra för att flytta. Zooma med två fingrar.
 - **Fliken Mus:** styrspak till vänster, scroll och klickknappar till höger. Håll in *Vänsterklick* och styr samtidigt för att dra eller markera. Vrid gärna mobilen åt sidan.
-- **WASD:** tryck på *WASD* i fliken Mus för spelläge. Vänster styrspak håller in W, A, S och D (även snett), höger styr musen, och det finns knappar för Skift, Space och E. Kör spelet i fönster eller "kantlöst fönster" om bilden blir svart. Spel med fuskskydd kan blockera styrningen.
+- **WASD:** tryck på *WASD* i fliken Mus för spelläge. Vänster styrspak håller in W, A, S och D (även snett), höger styr musen, och det finns knappar för Skift, Space, E, Q, R, F, Ctrl, Esc, 1–4 och båda musknapparna. Kör spelet i fönster eller "kantlöst fönster" om bilden blir svart. Spel med fuskskydd kan blockera styrningen.
 - **Bilden** skickas som i ett videosamtal, med upp till 60 bilder per sekund. Därför öppnas ett litet webbläsarfönster (Chrome eller Edge) på datorn medan mobilen är ansluten, och Windows visar att skärmen delas. Låt det vara, det stängs av sig självt strax efter att mobilen kopplats från. Går videosamtalet inte att starta används en enklare bild, och orsaken står i Fjärrstyr-fönstret.
 - **Hackar bilden?** Under *Mer* står hur många bilder per sekund som kommer fram, och där kan du sänka bildkvaliteten. Video och spel drar som mest ungefär 0,7 GB i timmen på *Låg*, 1,8 GB på *Mellan* och 4,5 GB på *Hög*. När bilden står still skickas nästan inget.
 - **Ljud:** tryck på *Ljud* ovanför bilden för att höra datorn i mobilen. Det är av från början och drar ungefär 175 MB i timmen, men inget när det är tyst. Ljudet hålls tillbaka lika mycket som bilden är försenad, så att de stämmer överens. Båda fördröjningarna står under *Mer*. Knapparna under *Knappar → Ljud på datorn* ändrar volymen på datorn.
+- **Filer:** i fliken *Filer* skickar du filer från mobilen till *Hämtade filer* på datorn, och hämtar filer från Skrivbord, Dokument, Bilder och de andra egna mapparna. Låt appen vara öppen medan du skickar. Android-appen behöver vara version 2.0 eller senare: öppna `100.x.y.z:8765/app` (datorns adress) i Chrome i mobilen och installera filen ovanpå den gamla.
 - **Flera skärmar:** tryck på *Byt skärm* uppe till vänster. Musen följer med till den nya skärmen.
 
 ## Uppdatera
 
-Stäng Fjärrstyr-fönstret, packa upp den nya zip-filen och kör `Starta.bat` i den nya mappen. Mobilen förblir kopplad. Stäng och öppna sedan appen i mobilen. Kör `Starta-med-Windows.bat` igen om du använder autostart, och kopiera över `config.json` om du har ändrat i den.
+Tryck på *Mer* i mobilen. När det finns en ny version står det där, och ett tryck på *Uppdatera* gör resten: datorn hämtar den från GitHub, provar att den fungerar, byter och startar om. Startar den inte går datorn tillbaka till den gamla. Mobilen förblir kopplad, och dina ändringar i `config.json` är kvar. Det fungerar när Fjärrstyr är startat med `Starta.bat`.
+
+För hand: stäng Fjärrstyr-fönstret, packa upp den nya zip-filen över den gamla mappen och kör `Starta.bat`.
 
 ## Innan du åker hemifrån
 
@@ -71,7 +74,7 @@ Efter första starten finns `config.json` i mappen. Öppna den i Anteckningar oc
 
 ## För utvecklare
 
-`server.py` är webbservern, `auth.py` sköter kopplingen, `windows.py` allt som rör Windows, `sound.py` ljudet, `share.py` och `web/share.js` sköter videosamtalet, `video.py` den enklare bilden och `web/` är mobilappen (`web/tinyh264.js` är [tinyh264](https://github.com/udevbe/tinyh264), Apache 2.0). `android/` är Android-appen, som visar `web/` från datorn. Den byggs med `android/build.sh`.
+`server.py` är webbservern, `auth.py` sköter kopplingen, `windows.py` allt som rör Windows, `sound.py` ljudet, `share.py` och `web/share.js` sköter videosamtalet, `video.py` den enklare bilden, `files.py` filerna, `update.py` uppdateringarna (höj siffran i `version.json` för att erbjuda en ny version) och `web/` är mobilappen (`web/tinyh264.js` är [tinyh264](https://github.com/udevbe/tinyh264), Apache 2.0). `android/` är Android-appen, som visar `web/` från datorn. Den byggs med `android/build.sh`.
 
     pip install -r requirements.txt pytest pytest-aiohttp
     pytest -o asyncio_mode=auto tests

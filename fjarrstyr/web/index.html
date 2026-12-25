@@ -35,6 +35,7 @@
       <button id="swap" hidden></button>
       <button id="game" aria-pressed="false" hidden>WASD</button>
       <button id="sound" aria-pressed="false">Ljud</button>
+      <button id="esc" data-hold="esc" hidden>Esc</button>
       <button id="fit" hidden>Visa hela</button>
     </div>
     <div id="mouse" hidden>
@@ -45,6 +46,18 @@
         <button data-hold="shift">Skift</button>
         <button data-hold="space">Space</button>
         <button data-hold="e">E</button>
+      </div>
+      <div id="gameLeft">
+        <button data-hold="ctrl">Ctrl</button>
+        <button data-hold="q">Q</button>
+        <button data-hold="r">R</button>
+        <button data-hold="f">F</button>
+      </div>
+      <div id="gameRight">
+        <button data-hold="1">1</button>
+        <button data-hold="2">2</button>
+        <button data-hold="3">3</button>
+        <button data-hold="4">4</button>
       </div>
       <div id="stick" class="stick" role="group" aria-label="Styrspak för musen"><span class="knob"></span></div>
       <div id="wheel" role="group" aria-label="Scrolla"><span>▲</span><small>Scroll</small><span>▼</span></div>
@@ -101,6 +114,20 @@
       </div>
     </section>
 
+    <section id="p-files" hidden>
+      <p id="oldApp" hidden>Filer kräver den nya Fjärrstyr-appen. Öppna den här adressen i Chrome i mobilen och installera filen
+        som hämtas: <b id="appAddress"></b>. Du behöver inte avinstallera den gamla eller koppla mobilen igen.</p>
+      <div id="files">
+        <h2>Skicka till datorn</h2>
+        <button id="pick" class="primary">Välj filer</button>
+        <input id="picked" type="file" multiple hidden>
+        <p id="sending" role="status"></p>
+        <h2>Hämta från datorn</h2>
+        <div id="where"></div>
+        <div id="listing"></div>
+      </div>
+    </section>
+
     <section id="p-more" hidden>
       <h2>Bildkvalitet</h2>
       <div class="keys" id="quality">
@@ -109,6 +136,9 @@
         <button data-quality="high">Hög</button>
       </div>
       <p id="stats"></p>
+      <h2>Version</h2>
+      <p id="version"></p>
+      <button id="update">Sök efter ny version</button>
       <h2>Så styr du</h2>
       <ul>
         <li>Tryck: klicka. Två snabba tryck: dubbelklicka.</li>
@@ -118,7 +148,8 @@
         <li>Två fingrar: zooma och flytta bilden.</li>
         <li>Fliken Mus: styrspak, scroll och klick. Håll in Vänsterklick och styr för att dra.</li>
         <li>Ljud: hör datorn i mobilen. Drar extra mobildata.</li>
-        <li>WASD i fliken Mus: spelläge med en extra styrspak för W, A, S och D.</li>
+        <li>WASD i fliken Mus: spelläge med en extra styrspak för W, A, S och D, och fler knappar.</li>
+        <li>Filer: skicka filer till datorn eller hämta därifrån.</li>
       </ul>
       <button id="lock" class="danger">Lås datorn</button>
     </section>
@@ -127,6 +158,7 @@
       <button data-tab="write" aria-pressed="true">Skriv</button>
       <button data-tab="mouse" aria-pressed="false">Mus</button>
       <button data-tab="buttons" aria-pressed="false">Knappar</button>
+      <button data-tab="files" aria-pressed="false">Filer</button>
       <button data-tab="more" aria-pressed="false">Mer</button>
     </nav>
   </div>
