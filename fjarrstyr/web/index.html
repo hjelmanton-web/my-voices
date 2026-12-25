@@ -30,16 +30,25 @@
   <div id="stage">
     <canvas id="screen" aria-label="Datorns skärm"></canvas>
     <p id="status" role="status">Ansluter…</p>
-    <button id="swap" hidden></button>
-    <button id="fit" hidden>Visa hela</button>
+    <div id="top">
+      <button id="swap" hidden></button>
+      <button id="game" aria-pressed="false" hidden>WASD</button>
+      <button id="fit" hidden>Visa hela</button>
+    </div>
     <div id="mouse" hidden>
-      <div id="stick" role="group" aria-label="Styrspak för musen"><span id="knob"></span></div>
-      <div id="mouseRight">
-        <div id="wheel" role="group" aria-label="Scrolla"><span>▲</span><small>Scroll</small><span>▼</span></div>
-        <div id="clicks">
-          <button data-click="right">Höger&shy;klick</button>
-          <button data-click="left">Vänster&shy;klick</button>
-        </div>
+      <div id="walk" class="stick" role="group" aria-label="Styrspak för W, A, S och D">
+        <i>W</i><i>A</i><i>S</i><i>D</i><span class="knob"></span>
+      </div>
+      <div id="gameKeys">
+        <button data-hold="shift">Skift</button>
+        <button data-hold="space">Space</button>
+        <button data-hold="e">E</button>
+      </div>
+      <div id="stick" class="stick" role="group" aria-label="Styrspak för musen"><span class="knob"></span></div>
+      <div id="wheel" role="group" aria-label="Scrolla"><span>▲</span><small>Scroll</small><span>▼</span></div>
+      <div id="clicks">
+        <button data-click="right">Höger&shy;klick</button>
+        <button data-click="left">Vänster&shy;klick</button>
       </div>
     </div>
   </div>
@@ -105,6 +114,7 @@
         <li>Håll in och dra: flytta eller markera.</li>
         <li>Två fingrar: zooma och flytta bilden.</li>
         <li>Fliken Mus: styrspak, scroll och klick. Håll in Vänsterklick och styr för att dra.</li>
+        <li>WASD i fliken Mus: spelläge med en extra styrspak för W, A, S och D.</li>
       </ul>
       <button id="lock" class="danger">Lås datorn</button>
     </section>

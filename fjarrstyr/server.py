@@ -34,6 +34,7 @@ MAX_TEXT = 5000
 STICK_SPEED = 0.8  # screen widths per second with the joystick at its edge
 STICK_SCROLL = 2400  # wheel units per second, one notch is 120
 STICK_SILENCE = 0.6  # stop when the phone has been quiet this long (it repeats while held)
+GAME_KEYS = {"w", "a", "s", "d", "e", "space", "shift"}
 DEFAULT_CONFIG = {
     "port": 8765,
     "program": [
@@ -152,7 +153,11 @@ class Session:
         self.cur = None
         self.stick = (0.0, 0.0, 0.0)
         self.stick_time = 0.0
+        self.stick_game = False
         self.driver = None
+        self.keys = set()
+        self.keys_time = 0.0
+        self.key_guard = None
         self.last_error = None
         self.wake = asyncio.Event()
 
@@ -179,10 +184,11 @@ class Session:
             # that must happen is done before the first await.
             for name in self.held:  # never leave a mouse button pressed
                 self.pc.button(name, False)
+            self.hold_keys(set())
             sessions.discard(self)
             if not sessions:
                 self.pc.keep_awake(display=False)
-            tasks = [t for t in (stream, self.driver) if t]
+            tasks = [t for t in (stream, self.driver, self.key_guard) if t]
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
@@ -226,9 +232,18 @@ class Session:
             self.pc.scroll(*(int(number(m.get(k, 0), -2400, 2400)) for k in ("dx", "dy")))
         elif t == "stick":
             self.stick = tuple(number(m.get(k, 0), -1, 1) for k in ("x", "y", "scroll"))
+            self.stick_game = bool(m.get("game"))
             self.stick_time = time.monotonic()
             if any(self.stick) and (self.driver is None or self.driver.done()):
                 self.driver = asyncio.create_task(self.drive())
+        elif t == "keys":
+            keys = {str(k) for k in m["down"]}
+            if not keys <= GAME_KEYS:
+                raise ValueError("unknown key")
+            self.keys_time = time.monotonic()
+            self.hold_keys(keys)
+            if keys and (self.key_guard is None or self.key_guard.done()):
+                self.key_guard = asyncio.create_task(self.guard_keys())
         elif t == "text":
             self.pc.type_text(str(m["text"])[:MAX_TEXT])
         elif t == "key":
@@ -264,6 +279,21 @@ class Session:
         self.force = True
         self.wake.set()
 
+    def hold_keys(self, keys):
+        """Hold exactly these keys."""
+        for key in sorted(self.keys - keys):
+            self.pc.game_key(key, False)
+        for key in sorted(keys - self.keys):
+            self.pc.game_key(key, True)
+        self.keys = keys
+
+    async def guard_keys(self):
+        """Let go if the phone goes quiet, so that a game character does not run on."""
+        while self.keys:
+            await asyncio.sleep(0.1)
+            if time.monotonic() - self.keys_time > STICK_SILENCE:
+                self.hold_keys(set())
+
     async def drive(self):
         """Moves the mouse while the joystick is held. Runs here rather than in the phone,
         so that the movement is even also on a slow connection."""
@@ -282,9 +312,13 @@ class Session:
                     fx, fy = fx + x * step, fy + y * step
                     dx, dy = int(fx), int(fy)
                     fx, fy = fx - dx, fy - dy
-                    cx, cy = self.pc.cursor()
-                    self.pc.move(min(max(cx + dx, mon["left"]), mon["left"] + mon["width"] - 1),
-                                 min(max(cy + dy, mon["top"]), mon["top"] + mon["height"] - 1))
+                    if self.stick_game:
+                        if dx or dy:
+                            self.pc.move_by(dx, dy)
+                    else:
+                        cx, cy = self.pc.cursor()
+                        self.pc.move(min(max(cx + dx, mon["left"]), mon["left"] + mon["width"] - 1),
+                                     min(max(cy + dy, mon["top"]), mon["top"] + mon["height"] - 1))
                     await self.send_cursor(mon)
                 wheel += scroll * abs(scroll) * STICK_SCROLL * dt
                 if abs(wheel) >= 40:

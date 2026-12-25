@@ -244,18 +244,57 @@ function hold(el, on, off) {
 }
 function tick() { if (navigator.vibrate) navigator.vibrate(10); }
 
-let stickQueued = false;
-hold($('stick'), (e) => {
-  const b = $('stick').getBoundingClientRect(), reach = b.width / 2 - 20;
-  let x = (e.clientX - b.left - b.width / 2) / reach, y = (e.clientY - b.top - b.height / 2) / reach;
+function joystick(el, onMove) {
+  // Reports x and y from -1 to 1, at most once per picture on the phone.
+  const knob = el.querySelector('.knob');
+  let x = 0, y = 0, queued = false;
+  const report = () => { queued = false; onMove(x, y); };
+  hold(el, (e) => {
+    const b = el.getBoundingClientRect(), reach = b.width / 2 - 20;
+    x = (e.clientX - b.left - b.width / 2) / reach; y = (e.clientY - b.top - b.height / 2) / reach;
+    const d = Math.hypot(x, y);
+    if (d > 1) { x /= d; y /= d; }
+    knob.style.transform = `translate(${x * reach}px, ${y * reach}px)`;
+    if (d < 0.12) x = y = 0;  // a resting thumb does nothing
+    if (!queued) { queued = true; requestAnimationFrame(report); }
+  }, () => { x = y = 0; knob.style.transform = ''; report(); });
+}
+joystick($('stick'), (x, y) => { stick.x = +x.toFixed(3); stick.y = +y.toFixed(3); sendStick(); });
+
+// WASD mode
+const walk = new Set(), held = new Set();
+let keysTimer = 0, keysSent = '';
+function sendKeys() {
+  const down = [...new Set([...walk, ...held])].sort(), key = down.join();
+  if (key === keysSent) return;
+  keysSent = key;
+  send({ t: 'keys', down });
+  clearInterval(keysTimer);
+  if (down.length) keysTimer = setInterval(() => send({ t: 'keys', down }), 150);
+}
+joystick($('walk'), (x, y) => {
+  walk.clear();
   const d = Math.hypot(x, y);
-  if (d > 1) { x /= d; y /= d; }
-  $('knob').style.transform = `translate(${x * reach}px, ${y * reach}px)`;
-  const still = d < 0.12;  // a resting thumb does not move the mouse
-  stick.x = still ? 0 : +x.toFixed(3);
-  stick.y = still ? 0 : +y.toFixed(3);
-  if (!stickQueued) { stickQueued = true; requestAnimationFrame(() => { stickQueued = false; sendStick(); }); }
-}, () => { stick.x = stick.y = 0; $('knob').style.transform = ''; sendStick(); });
+  if (d > 0.3) {  // eight directions
+    if (y / d < -0.38) walk.add('w');
+    if (y / d > 0.38) walk.add('s');
+    if (x / d < -0.38) walk.add('a');
+    if (x / d > 0.38) walk.add('d');
+  }
+  sendKeys();
+});
+document.querySelectorAll('[data-hold]').forEach((b) => {
+  hold(b, (e, first) => { if (first) { b.classList.add('on'); tick(); held.add(b.dataset.hold); sendKeys(); } },
+    () => { b.classList.remove('on'); held.delete(b.dataset.hold); sendKeys(); });
+});
+function setGame(on) {
+  stick.game = on;
+  localStorage.setItem('game', on ? '1' : '');
+  $('game').setAttribute('aria-pressed', on);
+  $('mouse').classList.toggle('game', on);
+}
+$('game').onclick = () => setGame(!stick.game);
+setGame(!!localStorage.getItem('game'));
 
 let wheelSince = 0;
 hold($('wheel'), (e, first) => {
@@ -280,7 +319,7 @@ document.querySelectorAll('[data-click]').forEach((b) => {
 });
 function followCursor() {
   // When zoomed in, keep the pointer in sight while steering.
-  if (view.zoom === 1 || !(stick.x || stick.y) || !frame) return;
+  if (view.zoom === 1 || stick.game || !(stick.x || stick.y) || !frame) return;
   const r = rect(), w = canvas.clientWidth, h = canvas.clientHeight;
   const x = r.x + cursor.x * r.w, y = r.y + cursor.y * r.h, mx = w * 0.25, my = h * 0.25;
   view.x += Math.max(0, mx - x) - Math.max(0, x - (w - mx));
@@ -338,7 +377,7 @@ document.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => {
   document.querySelectorAll('[data-tab]').forEach((o) => {
     const on = o === b && open;
     o.setAttribute('aria-pressed', on);
-    if (o.dataset.tab === 'mouse') { $('mouse').hidden = !on; $('app').classList.toggle('mouse', on); }
+    if (o.dataset.tab === 'mouse') { $('mouse').hidden = $('game').hidden = !on; $('app').classList.toggle('mouse', on); }
     else $('p-' + o.dataset.tab).hidden = !on;
   });
 });

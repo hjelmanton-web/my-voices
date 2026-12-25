@@ -209,7 +209,7 @@ async def test_bad_messages_do_not_disconnect(client, auth, pc):
     pc.calls.clear()
     for raw in ("x", "[]", "1", "{}", '{"t":"nope"}', '{"t":"launch","i":-1}', '{"t":"launch","i":99}',
                 '{"t":"move","x":NaN,"y":0}', '{"t":"quality","value":[]}', '{"t":"monitor","i":Infinity}',
-                '{"t":"stick","x":NaN}', '{"t":"scroll","dy":NaN}'):
+                '{"t":"stick","x":NaN}', '{"t":"keys","down":["w","win"]}', '{"t":"keys","down":5}', '{"t":"scroll","dy":NaN}'):
         await ws.send_str(raw)
     await settle(ws)
     assert pc.calls == []
@@ -291,3 +291,46 @@ def test_serve_status():
     assert server.parse_serve(web("dator.t.ts.net:443", "http://127.0.0.1:3000"), 8765) is None
     assert server.parse_serve(web("dator.t.ts.net:8443", ok), 8765) is None
     assert server.parse_serve({}, 8765) is None
+
+
+async def test_wasd_keys_are_held_until_released(client, auth, pc):
+    await do_pair(client, auth)
+    ws = await open_ws(client)
+    pc.calls.clear()
+    for down in (["w"], ["w"], ["w", "d"], ["d", "space"], []):
+        await ws.send_json({"t": "keys", "down": down})
+    await settle(ws)
+    assert [c[1:] for c in pc.calls] == [("w", True), ("d", True), ("w", False), ("space", True),
+                                         ("d", False), ("space", False)]
+
+
+async def test_wasd_keys_released_when_quiet_and_on_disconnect(client, auth, pc):
+    await do_pair(client, auth)
+    ws = await open_ws(client)
+    await ws.send_json({"t": "keys", "down": ["w"]})
+    await server.asyncio.sleep(server.STICK_SILENCE + 0.25)
+    assert pc.calls[-1] == ("game_key", "w", False)
+    await ws.send_json({"t": "keys", "down": ["a"]})
+    await settle(ws)
+    assert pc.calls[-1] == ("game_key", "a", True)
+    await ws.close()
+    await server.asyncio.sleep(0.1)
+    assert ("game_key", "a", False) in pc.calls
+
+
+async def test_joystick_in_wasd_mode_sends_real_movement(client, auth, pc):
+    await do_pair(client, auth)
+    ws = await open_ws(client)
+    pc.calls.clear()
+    await ws.send_json({"t": "stick", "x": 1, "y": 0, "game": True})
+    await server.asyncio.sleep(0.3)
+    await ws.send_json({"t": "stick"})
+    await settle(ws)
+    assert {c[0] for c in pc.calls} == {"move_by"}
+    assert 80 < sum(c[1] for c in pc.calls) < 330
+
+
+def test_game_keys_match():
+    source = (Path(server.__file__).parent / "windows.py").read_text(encoding="utf-8")
+    line = next(x for x in source.splitlines() if x.startswith("GAME_KEYS"))
+    assert set(eval(line.split("=", 1)[1])) == server.GAME_KEYS

@@ -26,27 +26,43 @@ input, textarea { width: 100%; padding: 10px 12px; border: 1px solid var(--line)
 #status { position: absolute; left: 12px; right: 12px; top: 50%; transform: translateY(-50%); width: fit-content;
   max-width: 340px; margin: 0 auto; padding: 12px 16px; background: var(--panel); border-radius: 8px;
   text-align: center; pointer-events: none; }
-#fit { position: absolute; right: 8px; top: 8px; }
-#swap { position: absolute; left: 8px; top: 8px; }
+#top { position: absolute; left: 8px; right: 8px; top: 8px; display: flex; pointer-events: none; }
+#top button { pointer-events: auto; margin-right: 8px; }
+#fit { margin: 0 0 0 auto !important; }
 
-/* Mouse controls: one thumb on each side, the picture stays touchable between them. */
-#mouse { pointer-events: none; }
-#stick, #mouseRight { position: absolute; bottom: 14px; pointer-events: auto; touch-action: none;
-  user-select: none; -webkit-user-select: none; }
-#stick { left: 14px; width: 140px; height: 140px; border-radius: 50%; border: 2px solid var(--line);
+/* Mouse controls: thumbs at the sides, the picture stays touchable between them. */
+#mouse { pointer-events: none; user-select: none; -webkit-user-select: none; }
+.stick, #wheel, #clicks, #gameKeys { position: absolute; bottom: 14px; pointer-events: auto; }
+.stick, #wheel, #clicks button, #gameKeys button { touch-action: none; }
+.stick { left: 14px; width: 140px; height: 140px; border-radius: 50%; border: 2px solid var(--line);
   background: rgba(31, 36, 44, .72); }
-#knob { position: absolute; left: 50%; top: 50%; width: 60px; height: 60px; margin: -30px 0 0 -30px;
+.knob { position: absolute; left: 50%; top: 50%; width: 60px; height: 60px; margin: -30px 0 0 -30px;
   border-radius: 50%; background: var(--accent); pointer-events: none; }
-#mouseRight { right: 14px; display: flex; height: 140px; }
-#wheel { width: 54px; margin-right: 8px; display: flex; flex-direction: column; align-items: center;
+#wheel { right: 114px; width: 54px; height: 140px; display: flex; flex-direction: column; align-items: center;
   justify-content: space-between; padding: 12px 0; border: 2px solid var(--line); border-radius: 27px;
-  background: rgba(31, 36, 44, .72); touch-action: none; }
+  background: rgba(31, 36, 44, .72); }
 #wheel small { color: var(--dim); font-size: 12px; }
 #wheel.on { border-color: var(--accent); }
-#clicks { display: flex; flex-direction: column; width: 92px; }
-#clicks button { flex: 1; padding: 4px; touch-action: none; background: rgba(46, 53, 64, .85); }
-#clicks button + button { margin-top: 8px; }
-#clicks button.on { background: var(--accent); color: #1c1600; }
+#clicks { right: 14px; width: 92px; height: 140px; display: flex; flex-direction: column; }
+#clicks button { flex: 1; padding: 4px; margin-top: 8px; }
+#clicks button:first-child { margin-top: 0; }
+#clicks button, #gameKeys button { background: rgba(46, 53, 64, .85); }
+#clicks button.on, #gameKeys button.on { background: var(--accent); color: #1c1600; }
+
+/* WASD mode: walk with the left thumb, look with the right. */
+#walk, #gameKeys { display: none; }
+#walk i { position: absolute; font-style: normal; font-size: 14px; color: var(--dim); width: 20px; text-align: center; }
+#walk i:nth-of-type(1) { left: 58px; top: 6px; }
+#walk i:nth-of-type(2) { left: 6px; top: 58px; }
+#walk i:nth-of-type(3) { left: 58px; bottom: 6px; }
+#walk i:nth-of-type(4) { right: 6px; top: 58px; }
+#mouse.game #walk { display: block; }
+#mouse.game #stick { left: auto; right: 14px; }
+#mouse.game #wheel { right: 162px; }
+#mouse.game #gameKeys { display: flex; left: 14px; bottom: 162px; width: 180px; }
+#gameKeys button { flex: 1; padding: 4px; margin-right: 6px; font-size: 15px; }
+#mouse.game #clicks { flex-direction: row-reverse; bottom: 162px; width: 172px; height: 48px; }
+#mouse.game #clicks button { margin: 0 0 0 6px; font-size: 14px; }
 
 #panel { background: var(--panel); padding: 8px max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom))
   max(8px, env(safe-area-inset-left)); }

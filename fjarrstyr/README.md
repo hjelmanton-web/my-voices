@@ -32,6 +32,7 @@ Testa sedan med wifi avstängt i mobilen, så vet du att det fungerar hemifrån.
 
 - **Direkt på bilden:** tryck för att klicka, dra för att scrolla, håll in för högerklick, håll in och dra för att flytta. Zooma med två fingrar.
 - **Fliken Mus:** styrspak till vänster, scroll och klickknappar till höger. Håll in *Vänsterklick* och styr samtidigt för att dra eller markera. Vrid gärna mobilen åt sidan.
+- **WASD:** tryck på *WASD* i fliken Mus för spelläge. Vänster styrspak håller in W, A, S och D (även snett), höger styr musen, och det finns knappar för Skift, Space och E. Kör spelet i fönster eller "kantlöst fönster" om bilden blir svart. Spel med fuskskydd kan blockera styrningen.
 - **Flera skärmar:** tryck på *Byt skärm* uppe till vänster. Musen följer med till den nya skärmen.
 
 ## Uppdatera

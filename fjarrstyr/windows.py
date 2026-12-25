@@ -44,7 +44,9 @@ user32.VkKeyScanW.restype = ctypes.c_short
 kernel32.SetThreadExecutionState.argtypes = [wintypes.DWORD]
 kernel32.SetThreadExecutionState.restype = wintypes.DWORD
 
-KEYUP, UNICODE, EXTENDED = 0x2, 0x4, 0x1
+KEYUP, UNICODE, EXTENDED, SCANCODE = 0x2, 0x4, 0x1, 0x8
+# Games often read the key's position on the keyboard, not its letter.
+GAME_KEYS = {"w": 0x11, "a": 0x1E, "s": 0x1F, "d": 0x20, "e": 0x12, "space": 0x39, "shift": 0x2A}
 BUTTONS = {"left": (0x2, 0x4), "right": (0x8, 0x10), "middle": (0x20, 0x40)}
 WHEEL, HWHEEL = 0x800, 0x1000
 MODS = {"ctrl": 0x11, "alt": 0x12, "shift": 0x10, "win": 0x5B}
@@ -84,6 +86,18 @@ def _vk(vk, up=False):
 
 def move(x, y):
     user32.SetCursorPos(int(x), int(y))
+
+
+def move_by(dx, dy):
+    """Real mouse movement, which 3D games need for looking around."""
+    _send(INPUT(type=0, mi=MOUSEINPUT(dx, dy, 0, 0x1, 0, 0)))
+
+
+def game_key(name, down):
+    scan = GAME_KEYS[name]
+    # Windows goes by the scan code here and ignores the virtual key; older Wine needs the latter.
+    _send(INPUT(type=1, ki=KEYBDINPUT(user32.MapVirtualKeyW(scan, 1), scan,
+                                      SCANCODE | (0 if down else KEYUP), 0, 0)))
 
 
 def button(name, down):
