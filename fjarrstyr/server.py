@@ -5,6 +5,7 @@ network or the internet.
 """
 import argparse
 import asyncio
+import hmac
 import ipaddress
 import json
 import math
@@ -12,6 +13,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
@@ -21,6 +23,7 @@ from aiohttp import WSMsgType, web
 
 import video
 from auth import Auth
+from share import Shares, candidate_for, without_candidates
 from sound import Sound
 
 HERE = Path(__file__).resolve().parent
@@ -31,6 +34,11 @@ QUALITY = {  # max width, video bits per second, frames per second; the same for
     "low": ((1024, 1_200_000, 20), (960, 40, 5)),
     "mid": ((1280, 3_500_000, 30), (1366, 55, 10)),
     "high": ((1792, 8_000_000, 30), (1920, 75, 15)),
+}
+CALL = {  # the same for the video call
+    "low": (1024, 1_500_000, 30),
+    "mid": (1280, 4_000_000, 60),
+    "high": (1920, 10_000_000, 60),
 }
 MAX_IN_FLIGHT = 2  # JPEG pictures sent but not yet shown, keeps the delay short on slow networks
 MAX_DELAY = 0.25  # the same for video: pause when a frame has been on its way this long
@@ -58,6 +66,8 @@ CONFIG = web.AppKey("config", dict)
 HOSTS = web.AppKey("hosts", set)
 SESSIONS = web.AppKey("sessions", set)
 SOUND = web.AppKey("sound", Sound)
+SHARES = web.AppKey("shares", Shares)
+TAILSCALE_IP = web.AppKey("tailscale_ip", list)
 
 
 def load_config(path):
@@ -181,11 +191,38 @@ async def sound(request):
     return ws
 
 
+def addresses(request):
+    """(the phone's, ours) as they reach each other."""
+    phone, ours = (request.transport.get_extra_info(k)[0] for k in ("peername", "sockname"))
+    forwarded = request.headers.get("X-Forwarded-For", "").strip()
+    if ipaddress.ip_address(phone).is_loopback and forwarded and request.app[TAILSCALE_IP]:
+        # Through `tailscale serve`, which passes everything on from this PC.
+        try:
+            if ipaddress.ip_address(forwarded) in TAILNET:
+                return forwarded, request.app[TAILSCALE_IP][0]
+        except ValueError:
+            pass
+    return phone, ours
+
+
+async def share(request):
+    """For the browser on this PC that shares the screen, see share.py."""
+    shares = request.app[SHARES]
+    host = next((h for h in shares.hosts.values() if h.ws is None and not h.opened.is_set()
+                 and hmac.compare_digest(h.key.encode(), request.query.get("key", "").encode())), None)
+    if not host or not same_origin(request) or not ipaddress.ip_address(request.remote).is_loopback:
+        raise web.HTTPForbidden()
+    ws = web.WebSocketResponse(heartbeat=20, max_msg_size=64 * 1024, compress=False)
+    await ws.prepare(request)
+    await host.talk(ws)
+    return ws
+
+
 async def websocket(request):
     check_socket(request)
     ws = web.WebSocketResponse(heartbeat=20, max_msg_size=64 * 1024, compress=False)
     await ws.prepare(request)
-    session = Session(request.app, ws, request.cookies.get(COOKIE))
+    session = Session(request.app, ws, request.cookies.get(COOKIE), addresses(request))
     await session.run()
     return ws
 
@@ -200,8 +237,8 @@ def number(value, low, high):
 
 
 class Session:
-    def __init__(self, app, ws, token):
-        self.app, self.ws, self.token = app, ws, token
+    def __init__(self, app, ws, token, addresses):
+        self.app, self.ws, self.token, self.addresses = app, ws, token, addresses
         self.pc = app[PC]
         self.monitors = []
         self.index = 0
@@ -223,6 +260,40 @@ class Session:
         self.key_guard = None
         self.last_error = None
         self.wake = asyncio.Event()
+        self.wants_call = False
+        self.call = None  # (host, number) in the video call
+        self.live = False  # the phone shows the video call, so it needs no pictures
+
+    def share_params(self):
+        width, rate, fps = CALL[self.quality]
+        return {"width": width, "rate": rate, "fps": fps}
+
+    def start_call(self):
+        self.end_call()
+        if self.wants_call and self.monitors:
+            index = min(self.index, len(self.monitors) - 1)
+            self.call = self.app[SHARES].join(self, index, self.monitors)
+
+    def end_call(self):
+        call, self.call = self.call, None
+        if call:
+            call[0].leave(call[1])
+        if self.live:
+            self.live = False
+            self.sent.clear()
+            self.refresh()
+
+    def share_ended(self):
+        """Called when the browser on the PC is gone."""
+        self.call = None
+        self.end_call()
+        asyncio.create_task(self.tell_call_ended())
+
+    async def tell_call_ended(self):
+        try:
+            await self.ws.send_json({"t": "call_ended"})
+        except ConnectionError:
+            pass
 
     async def run(self):
         sessions = self.app[SESSIONS]
@@ -248,6 +319,7 @@ class Session:
             for name in self.held:  # never leave a mouse button pressed
                 self.pc.button(name, False)
             self.hold_keys(set())
+            self.end_call()
             sessions.discard(self)
             if not sessions:
                 self.pc.keep_awake(display=False)
@@ -328,14 +400,31 @@ class Session:
             if m["value"] not in QUALITY:
                 raise ValueError("no such quality")
             self.quality = m["value"]
+            if self.call:
+                self.call[0].tell(self.call[1], {"t": "params", **self.share_params()})
             self.refresh()
         elif t == "monitor":
             self.index = max(0, int(m["i"]))
             self.refresh()
+            self.start_call()
             if self.monitors:  # bring the mouse along
                 mon, (x, y) = self.monitor(), self.pc.cursor()
                 if not (0 <= x - mon["left"] < mon["width"] and 0 <= y - mon["top"] < mon["height"]):
                     self.move({"x": 0.5, "y": 0.5})
+        elif t == "call":
+            self.wants_call = bool(m["on"])
+            self.start_call()
+        elif t == "live":  # the phone shows the video call now, or no longer
+            self.live = bool(m["on"]) and self.call is not None
+            self.sent.clear()
+            self.refresh()
+        elif t == "answer":
+            if self.call:
+                self.call[0].tell(self.call[1], {"t": t, "sdp": without_candidates(str(m["sdp"]))})
+        elif t == "candidate":
+            line = candidate_for(str(m["line"]), self.addresses[0])
+            if self.call and line:
+                self.call[0].tell(self.call[1], {"t": t, "line": line, "mid": str(m["mid"])})
         elif t == "view":
             self.viewing = bool(m["on"])
             self.sent.clear()
@@ -441,9 +530,10 @@ class Session:
                     elif calm >= 4 and self.rate < 1:
                         self.rate, calm = min(1.0, self.rate * 1.3), 0
                     delay = sum(self.delays) / len(self.delays) if self.delays else 0
-                    await self.ws.send_json({
-                        "t": "stats", "fps": round(frames / (started - window)), "video": self.video,
-                        "mbit": round(size * 8 / (started - window) / 1e6, 1), "delay": round(delay * 1000)})
+                    if not self.live:
+                        await self.ws.send_json({
+                            "t": "stats", "fps": round(frames / (started - window)), "video": self.video,
+                            "mbit": round(size * 8 / (started - window) / 1e6, 1), "delay": round(delay * 1000)})
                     window, blocked, frames, size = started, 0.0, 0, 0
                     self.delays.clear()
                 if not self.viewing or self.congested():
@@ -459,14 +549,16 @@ class Session:
                         upcoming = None
                     continue
 
-                width, rate, fps = QUALITY[self.quality][0 if self.video else 1]
+                width, rate, fps = QUALITY[self.quality][0 if self.video or self.live else 1]
                 force, self.force = self.force, False
                 if force and upcoming:
                     await upcoming
                     upcoming = None
                 problem, monitors, index, shot = await (upcoming or take(0))
                 upcoming = None
-                self.monitors = monitors
+                first, self.monitors = not self.monitors, monitors
+                if first and monitors and not self.call:
+                    self.start_call()
                 new_state = {"t": "state", "problem": problem, "monitors": len(monitors), "monitor": index}
                 if new_state != state:
                     state = new_state
@@ -478,6 +570,9 @@ class Session:
                 due = max(due + 1 / fps, time.monotonic())
                 upcoming = asyncio.create_task(take(due))
                 await self.send_cursor(monitors[index])
+                if self.live or shot is None:
+                    encoder = last = None
+                    continue
                 if force or shot != last:
                     last, settle = shot, SETTLE_FRAMES if self.video else 1
                 if not settle:
@@ -513,7 +608,7 @@ class Session:
         try:
             monitors = screen.monitors()
             index = min(self.index, len(monitors) - 1)
-            shot = screen.shot(monitors[index])
+            shot = None if self.live else screen.shot(monitors[index])
             self.last_error = None
             return None, monitors, index, shot
         except Exception as e:
@@ -527,18 +622,22 @@ class Session:
 
 # ---------- start ----------
 
-def make_app(auth, pc, config, hosts=()):
+def make_app(auth, pc, config, hosts=(), data=None):
     app = web.Application(middlewares=[guard], client_max_size=4096)
     app[AUTH], app[PC], app[CONFIG] = auth, pc, config
     app[HOSTS] = {"127.0.0.1", "localhost", *hosts}
     app[SESSIONS] = set()
     app[SOUND] = Sound(pc.record_sound)
+    app[SHARES] = Shares(pc, int(config["port"]), data or Path(tempfile.gettempdir()))
+    app[TAILSCALE_IP] = []
     app.on_response_prepare.append(add_headers)
     app.router.add_get("/", index)
     app.router.add_get("/api/me", me)
     app.router.add_post("/api/pair", pair)
     app.router.add_get("/ws", websocket)
     app.router.add_get("/sound", sound)
+    app.router.add_get("/share", share)
+    app.on_shutdown.append(lambda app: app[SHARES].close())
     app.router.add_static("/", WEB)
     return app
 
@@ -615,6 +714,7 @@ async def follow_tailscale(app, runner, port):
             else:
                 site, current = new, ip
                 app[HOSTS].update([ip, *names])
+                app[TAILSCALE_IP][:] = [ip]
                 secure = parse_serve(await asyncio.to_thread(tailscale_json, "serve", "status"), port)
                 print(f"\n  Öppna den här adressen i mobilen:   {secure or f'http://{ip}:{port}'}\n", flush=True)
         elif not ip and not current and not warned:
@@ -630,7 +730,7 @@ def show_code(code):
 
 async def serve(pc, config, devices):
     auth = Auth(devices, show_code)
-    app = make_app(auth, pc, config)
+    app = make_app(auth, pc, config, data=devices.parent)
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
     port = int(config["port"])

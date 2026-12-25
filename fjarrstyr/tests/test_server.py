@@ -11,6 +11,7 @@ from aiohttp import WSServerHandshakeError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import server
+import share
 from auth import MAX_FAILS, PAUSE_SECONDS, Auth
 
 
@@ -474,3 +475,124 @@ def test_video_size_is_whole_blocks():
     assert server.video.size_for(1920, 1080, 1280) == (1280, 720)
     assert server.video.size_for(1366, 768, 1792) == (1360, 768)
     assert server.video.size_for(1080, 1920, 1280) == (1072, 1904)
+
+
+# ---------- video call ----------
+
+def test_candidates_get_the_known_address():
+    line = "candidate:1 1 udp 2113937151 2d4a-x.local 54040 typ host generation 0 ufrag a"
+    assert share.candidate_for(line, "100.64.1.2").split()[4:6] == ["100.64.1.2", "54040"]
+    assert share.candidate_for(line.replace("udp", "tcp"), "100.64.1.2") is None
+    assert share.candidate_for(line.replace("host", "srflx"), "100.64.1.2") is None
+    assert share.candidate_for("nonsense", "100.64.1.2") is None
+    assert share.without_candidates("v=0\r\na=candidate:1 x\r\na=mid:0\r\n") == "v=0\r\na=mid:0\r\n"
+
+
+class FakeProcess:
+    done = None
+
+    def poll(self):
+        return self.done
+
+    def terminate(self):
+        self.done = 0
+
+
+@pytest.fixture
+def shares(client, pc, monkeypatch):
+    pc.browsers = lambda: ["browser"]
+    pc.screen_order = lambda monitors: range(len(monitors))
+    opened = []
+
+    def open_browser(host, browser, name):
+        opened.append((host, name, FakeProcess()))
+        return opened[-1][2]
+    monkeypatch.setattr(share.Host, "open_browser", open_browser)
+    client.app[server.SHARES].opened = opened
+    return client.app[server.SHARES]
+
+
+async def info(ws, kind):
+    while True:
+        msg = await ws.receive(timeout=5)
+        if msg.type == server.WSMsgType.TEXT and (m := msg.json())["t"] == kind:
+            return m
+        assert msg.type in (server.WSMsgType.TEXT, server.WSMsgType.BINARY)
+
+
+async def until(check):
+    for _ in range(300):
+        if check():
+            return
+        await server.asyncio.sleep(0.01)
+    raise AssertionError("did not happen")
+
+
+THUMB = [share.Shares.thumb(*FakeScreen().shot(None))[0]] * (32 * 18)
+
+
+async def test_video_call(client, auth, shares):
+    await do_pair(client, auth)
+    phone = await client.ws_connect("/ws", headers=origin(client))
+    await phone.send_json({"t": "call", "on": True})
+    await until(lambda: shares.opened)
+    host, name, process = shares.opened[0]
+    for bad in ("/share", "/share?key=wrong"):
+        with pytest.raises(WSServerHandshakeError) as e:
+            await client.ws_connect(bad, headers=origin(client))
+        assert e.value.status == 403
+    with pytest.raises(WSServerHandshakeError):
+        await client.ws_connect(f"/share?key={host.key}", headers={"Origin": "http://evil.example"})
+    page = await client.ws_connect(f"/share?key={host.key}", headers=origin(client))
+    with pytest.raises(WSServerHandshakeError):  # the key works once
+        await client.ws_connect(f"/share?key={host.key}", headers=origin(client))
+    await page.send_json({"t": "ready", "cursor": True, "thumb": THUMB})
+    join = await info(page, "join")
+    assert (join["width"], join["fps"]) == (1280, 60)
+    await page.send_json({"t": "offer", "id": join["id"], "sdp": "v=0\r\n"})
+    assert (await info(phone, "offer"))["sdp"] == "v=0\r\n"
+    await phone.send_json({"t": "answer", "sdp": "v=1\r\n"})
+    assert await info(page, "answer") == {"t": "answer", "sdp": "v=1\r\n", "id": join["id"]}
+    await phone.send_json({"t": "candidate", "mid": "0", "line": "candidate:1 1 udp 1 x.local 5000 typ host"})
+    assert "127.0.0.1 5000" in (await info(page, "candidate"))["line"]
+    session = next(iter(client.app[server.SESSIONS]))
+    await phone.send_json({"t": "live", "on": True})
+    await until(lambda: session.live)
+    await phone.send_json({"t": "quality", "value": "low"})
+    assert (await info(page, "params"))["width"] == 1024
+    await page.close()  # the window is closed on the PC: ordinary pictures again
+    await info(phone, "call_ended")
+    await picture(phone)
+    assert not session.live and process.done == 0 and not shares.hosts
+
+
+async def test_sharing_stops_after_the_phone_left(client, auth, shares, monkeypatch):
+    monkeypatch.setattr(share, "LINGER", 0.2)
+    await do_pair(client, auth)
+    phone = await client.ws_connect("/ws", headers=origin(client))
+    await phone.send_json({"t": "call", "on": True})
+    await until(lambda: shares.opened)
+    host, _, process = shares.opened[0]
+    page = await client.ws_connect(f"/share?key={host.key}", headers=origin(client))
+    await page.send_json({"t": "ready", "cursor": True, "thumb": THUMB})
+    await info(page, "join")
+    await phone.close()
+    await info(page, "leave")
+    await until(lambda: process.done == 0 and not shares.hosts)
+
+
+async def test_failing_call_keeps_the_pictures(client, auth, shares):
+    await do_pair(client, auth)
+    phone = await client.ws_connect("/ws", headers=origin(client))
+    await phone.send_json({"t": "call", "on": True})
+    for attempt in range(2):  # English names, then Swedish
+        await until(lambda: len(shares.opened) > attempt)
+        host = shares.opened[attempt][0]
+        page = await client.ws_connect(f"/share?key={host.key}", headers=origin(client))
+        # Black instead of what is on the screen, and a refusal.
+        await page.send_json([{"t": "ready", "cursor": True, "thumb": [0] * 576}, {"t": "failed", "failed": "nej"}][attempt])
+    await info(phone, "call_ended")
+    await phone.send_json({"t": "ack"})
+    await phone.send_json({"t": "quality", "value": "low"})
+    await picture(phone)
+    assert shares.join(None, 0, [1]) is None  # no new attempt for a while

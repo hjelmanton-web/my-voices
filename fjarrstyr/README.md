@@ -33,7 +33,8 @@ Testa sedan med wifi avstängt i mobilen, så vet du att det fungerar hemifrån.
 - **Direkt på bilden:** tryck för att klicka, dra för att scrolla, håll in för högerklick, håll in och dra för att flytta. Zooma med två fingrar.
 - **Fliken Mus:** styrspak till vänster, scroll och klickknappar till höger. Håll in *Vänsterklick* och styr samtidigt för att dra eller markera. Vrid gärna mobilen åt sidan.
 - **WASD:** tryck på *WASD* i fliken Mus för spelläge. Vänster styrspak håller in W, A, S och D (även snett), höger styr musen, och det finns knappar för Skift, Space och E. Kör spelet i fönster eller "kantlöst fönster" om bilden blir svart. Spel med fuskskydd kan blockera styrningen.
-- **Hackar bilden?** Under *Mer* står hur många bilder per sekund som kommer fram, och där kan du sänka bildkvaliteten. Video och spel drar som mest ungefär 0,5 GB i timmen på *Låg*, 1,6 GB på *Mellan* och 3,6 GB på *Hög*. När bilden står still skickas nästan inget.
+- **Bilden** skickas som i ett videosamtal, med upp till 60 bilder per sekund. Därför öppnas ett litet webbläsarfönster (Chrome eller Edge) på datorn medan mobilen är ansluten, och Windows visar att skärmen delas. Låt det vara, det stängs av sig självt strax efter att mobilen kopplats från. Går videosamtalet inte att starta används en enklare bild, och orsaken står i Fjärrstyr-fönstret.
+- **Hackar bilden?** Under *Mer* står hur många bilder per sekund som kommer fram, och där kan du sänka bildkvaliteten. Video och spel drar som mest ungefär 0,7 GB i timmen på *Låg*, 1,8 GB på *Mellan* och 4,5 GB på *Hög*. När bilden står still skickas nästan inget.
 - **Ljud:** tryck på *Ljud* ovanför bilden för att höra datorn i mobilen. Det är av från början och drar ungefär 175 MB i timmen, men inget när det är tyst. Knapparna under *Knappar → Ljud på datorn* ändrar volymen på datorn.
 - **Flera skärmar:** tryck på *Byt skärm* uppe till vänster. Musen följer med till den nya skärmen.
 
@@ -70,7 +71,7 @@ Efter första starten finns `config.json` i mappen. Öppna den i Anteckningar oc
 
 ## För utvecklare
 
-`server.py` är webbservern, `auth.py` sköter kopplingen, `windows.py` allt som rör Windows, `sound.py` ljudet, `video.py` komprimerar bilden och `web/` är mobilappen (`web/tinyh264.js` är [tinyh264](https://github.com/udevbe/tinyh264), Apache 2.0). `android/` är Android-appen, som visar `web/` från datorn. Den byggs med `android/build.sh`.
+`server.py` är webbservern, `auth.py` sköter kopplingen, `windows.py` allt som rör Windows, `sound.py` ljudet, `share.py` och `web/share.js` sköter videosamtalet, `video.py` den enklare bilden och `web/` är mobilappen (`web/tinyh264.js` är [tinyh264](https://github.com/udevbe/tinyh264), Apache 2.0). `android/` är Android-appen, som visar `web/` från datorn. Den byggs med `android/build.sh`.
 
     pip install -r requirements.txt pytest pytest-aiohttp
     pytest -o asyncio_mode=auto tests

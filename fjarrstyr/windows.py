@@ -1,6 +1,7 @@
 """Everything that touches Windows: mouse, keyboard, screen capture, power."""
 import ctypes
 import os
+import subprocess
 import time
 from ctypes import wintypes
 
@@ -190,6 +191,62 @@ def keep_awake(display=False):
 def wake_display():
     _send(INPUT(type=0, mi=MOUSEINPUT(1, 0, 0, 0x1, 0, 0)))
     _send(INPUT(type=0, mi=MOUSEINPUT(-1, 0, 0, 0x1, 0, 0)))
+
+
+def browsers():
+    """Browsers that can share the screen. Edge comes with Windows."""
+    places = [os.environ.get(v) for v in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA")]
+    names = (r"Google\Chrome\Application\chrome.exe", r"Microsoft\Edge\Application\msedge.exe")
+    return [path for name in names for path in
+            [next((p for p in (os.path.join(d, name) for d in places if d) if os.path.exists(p)), None)] if path]
+
+
+def quiet_start():
+    """Popen arguments: start minimised, without taking over from what is in use."""
+    info = subprocess.STARTUPINFO()
+    info.dwFlags, info.wShowWindow = subprocess.STARTF_USESHOWWINDOW, 7  # SW_SHOWMINNOACTIVE
+    return {"startupinfo": info}
+
+
+def tuck_away(title):
+    """Minimise the window with this title."""
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def look(window, _):
+        text = ctypes.create_unicode_buffer(200)
+        user32.GetWindowTextW(window, text, 200)
+        if text.value.startswith(title) and user32.IsWindowVisible(window) and not user32.IsIconic(window):
+            user32.ShowWindow(window, 7)
+        return True
+    user32.EnumWindows(look, 0)
+
+
+class MONITORINFOEX(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                ("dwFlags", wintypes.DWORD), ("szDevice", wintypes.WCHAR * 32)]
+
+
+class DISPLAY_DEVICE(ctypes.Structure):
+    _fields_ = [("cb", wintypes.DWORD), ("DeviceName", wintypes.WCHAR * 32), ("DeviceString", wintypes.WCHAR * 128),
+                ("StateFlags", wintypes.DWORD), ("DeviceID", wintypes.WCHAR * 128), ("DeviceKey", wintypes.WCHAR * 128)]
+
+
+def screen_order(monitors):
+    """For each screen, its place in the order that browsers use, which is that of the display adapters."""
+    devices, i = [], 0
+    while True:
+        device = DISPLAY_DEVICE(cb=ctypes.sizeof(DISPLAY_DEVICE))
+        if not user32.EnumDisplayDevicesW(None, i, ctypes.byref(device), 0):
+            break
+        if device.StateFlags & 1:
+            devices.append(device.DeviceName)
+        i += 1
+    order = []
+    for m in monitors:
+        info = MONITORINFOEX(cbSize=ctypes.sizeof(MONITORINFOEX))
+        middle = wintypes.POINT(m["left"] + m["width"] // 2, m["top"] + m["height"] // 2)
+        user32.GetMonitorInfoW(ctypes.c_void_p(user32.MonitorFromPoint(middle, 2)), ctypes.byref(info))
+        order.append(devices.index(info.szDevice) if info.szDevice in devices else len(order))
+    return order if sorted(order) == list(range(len(monitors))) else list(range(len(monitors)))
 
 
 class Screen:

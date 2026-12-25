@@ -42,12 +42,13 @@ function connect() {
   status('Ansluter…');
   const sock = ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
   sock.binaryType = 'arraybuffer';
-  stopVideo();
+  stopVideo(); stopCall();
   sock.onopen = () => {
     retry = 0;
     if (canVideo()) send({ t: 'video', on: true });
     send({ t: 'quality', value: quality });
     if (monitor) send({ t: 'monitor', i: monitor });  // the screen used last time
+    if (canCall()) send({ t: 'call', on: true });
     if (soundOn) openSound();
   };
   sock.onmessage = async (e) => {
@@ -55,19 +56,98 @@ function connect() {
     if (isVideo(e.data)) return decodeVideo(sock, e.data);
     try {
       const next = await decode(e.data);
+      if (call && call.live) return;
       if (frame && frame.close) frame.close();
       frame = next; status(''); draw();
     } finally { if (sock === ws) send({ t: 'ack' }); }
   };
   sock.onclose = () => { if (sock === ws) { ws = null; if (!document.hidden) again(); } };
 }
+// ---------- video call ----------
+// The best way to get the picture. Until it works, or if it doesn't, the computer sends pictures as below.
+let call = null, callTries = 0;            // call.live: it is what the screen shows
+function canCall() { return !!window.RTCPeerConnection; }
+function stopCall() {
+  const c = call;
+  call = null;
+  if (!c) return;
+  clearInterval(c.timer); clearTimeout(c.limit);
+  c.pc.close();
+  $('live').srcObject = null; $('live').hidden = true;
+  if (c.live) { frame = c.before; send({ t: 'live', on: false }); }
+}
+async function onOffer(m) {
+  stopCall();
+  const pc = new RTCPeerConnection(), c = call = { pc, early: [], live: false, cursor: m.cursor };
+  const lost = () => {
+    if (c !== call) return;
+    stopCall(); draw();
+    if (callTries++ < 3) setTimeout(() => { if (!call) send({ t: 'call', on: true }); }, 5000);
+  };
+  c.limit = setTimeout(() => { if (!c.live) lost(); }, 12000);
+  pc.onicecandidate = (e) => { if (c === call && e.candidate && e.candidate.candidate) send({ t: 'candidate', line: e.candidate.candidate, mid: e.candidate.sdpMid }); };
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === 'failed') lost();
+    if (pc.connectionState === 'disconnected') setTimeout(() => { if (pc.connectionState === 'disconnected') lost(); }, 3000);
+  };
+  pc.ontrack = (e) => {
+    if ('jitterBufferTarget' in e.receiver) e.receiver.jitterBufferTarget = 0;  // show at once
+    else if ('playoutDelayHint' in e.receiver) e.receiver.playoutDelayHint = 0;
+    const v = $('live');
+    v.srcObject = new MediaStream([e.track]);
+    const begin = () => {
+      if (c !== call || !v.videoWidth) return;
+      if (!c.live) {
+        c.live = true; c.before = frame;
+        stopVideo(); send({ t: 'live', on: true }); status('');
+        c.timer = setInterval(() => callStats(c), 2000);
+      }
+      frame = { width: v.videoWidth, height: v.videoHeight, live: true };
+      v.hidden = false; draw();
+    };
+    v.onresize = v.onplaying = begin;
+    v.play().catch(() => {});
+  };
+  try {
+    await pc.setRemoteDescription({ type: 'offer', sdp: m.sdp });
+    await pc.setLocalDescription(await pc.createAnswer());
+    send({ t: 'answer', sdp: pc.localDescription.sdp });
+    c.ready = true;
+    for (const x of c.early.splice(0)) await pc.addIceCandidate(x);
+  } catch (err) { lost(); }
+}
+function onCandidate(m) {
+  if (!call) return;
+  const x = { candidate: m.line, sdpMid: m.mid };
+  if (call.ready) call.pc.addIceCandidate(x).catch(() => {}); else call.early.push(x);
+}
+async function callStats(c) {
+  let now = null, trip = 0;
+  (await c.pc.getStats()).forEach((s) => {
+    if (s.type === 'inbound-rtp' && s.kind === 'video') now = s;
+    if (s.type === 'candidate-pair' && s.nominated && s.currentRoundTripTime) trip = s.currentRoundTripTime;
+  });
+  if (c !== call || !now) return;
+  const was = c.was; c.was = now;
+  if (!was) return;
+  const time = (now.timestamp - was.timestamp) / 1000, per = (k) => (now[k] || 0) - (was[k] || 0);
+  const wait = per('jitterBufferEmittedCount') ? per('jitterBufferDelay') / per('jitterBufferEmittedCount') : 0;
+  const unpack = per('framesDecoded') ? per('totalDecodeTime') / per('framesDecoded') : 0;
+  $('stats').textContent = `Just nu: ${Math.round(per('framesDecoded') / time)} bilder/s, `
+    + `${(per('bytesReceived') * 8 / time / 1e6).toFixed(1).replace('.', ',')} Mbit/s, `
+    + `fördröjning ${Math.round((trip / 2 + wait + unpack) * 1000)} ms (videosamtal, ${now.frameWidth}×${now.frameHeight}, `
+    + `datorn skickar ${c.sending ? c.sending.fps : '?'}/s`
+    + `${c.sending ? { cpu: ', datorn hinner inte med', bandwidth: ', nätet bromsar' }[c.sending.limit] || '' : ''})`;
+}
+
 // ---------- video ----------
 let worker = null, noVideo = false, gl = null, picture = null;
 function canVideo() { return !noVideo && !!window.Worker && !!window.WebAssembly && !!startGl(); }
 function isVideo(data) { const b = new Uint8Array(data, 0, 3); return b[0] === 0 && b[1] === 0; }  // JPEG starts with FF D8
 function stopVideo() { if (worker) worker.terminate(); worker = null; picture = null; }
 function decodeVideo(sock, data) {
-  if (noVideo) return send({ t: 'ack' });  // was already on its way when video was turned off
+  // It was already on its way when this was turned off.
+  if (noVideo || (call && call.live)) return send({ t: 'ack' });
   if (!worker) {
     const mine = worker = new Worker('video-worker.js');
     const failed = () => {
@@ -144,6 +224,10 @@ function decode(data) {
   });
 }
 function onInfo(m) {
+  if (m.t === 'offer') onOffer(m);
+  if (m.t === 'candidate') onCandidate(m);
+  if (m.t === 'call_ended') { stopCall(); draw(); }
+  if (m.t === 'sending' && call) call.sending = m;
   if (m.t === 'cursor') { cursor = m; followCursor(); draw(); }
   if (m.t === 'error') { status(m.text); setTimeout(() => status(''), 3000); }
   if (m.t === 'stats') {
@@ -163,7 +247,7 @@ function onInfo(m) {
 }
 document.addEventListener('visibilitychange', () => {
   // Close when the app is in the background, so it uses no mobile data.
-  if (document.hidden) { clearTimeout(retryTimer); closeSound(); if (ws) { const s = ws; ws = null; s.close(); } }
+  if (document.hidden) { clearTimeout(retryTimer); stopCall(); callTries = 0; closeSound(); if (ws) { const s = ws; ws = null; s.close(); } }
   else { retry = 0; start(); }
 });
 
@@ -191,8 +275,12 @@ function paint() {
   ctx.clearRect(0, 0, w, h);
   const r = rect();
   if (!r) return;
-  ctx.drawImage(frame, r.x, r.y, r.w, r.h);
-  if (cursor && cursor.x >= 0 && cursor.x <= 1 && cursor.y >= 0 && cursor.y <= 1) {
+  if (frame.live) {
+    const v = $('live');
+    v.style.width = `${frame.width}px`; v.style.height = `${frame.height}px`;
+    v.style.transform = `translate(${r.x}px, ${r.y}px) scale(${r.w / frame.width}, ${r.h / frame.height})`;
+  } else ctx.drawImage(frame, r.x, r.y, r.w, r.h);
+  if (cursor && !(frame.live && call && call.cursor) && cursor.x >= 0 && cursor.x <= 1 && cursor.y >= 0 && cursor.y <= 1) {
     ctx.save();
     ctx.translate(r.x + cursor.x * r.w, r.y + cursor.y * r.h);
     ctx.beginPath();
@@ -208,6 +296,8 @@ $('fit').onclick = resetView;
 $('swap').onclick = () => {
   const i = (monitor + 1) % monitors;
   localStorage.setItem('monitor', i);
+  callTries = 0;
+  stopCall();
   resetView();
   send({ t: 'monitor', i });
 };
