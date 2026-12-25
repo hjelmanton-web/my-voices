@@ -21,12 +21,14 @@ from pathlib import Path
 
 from aiohttp import WSMsgType, web
 
+import discord
 import video
 from auth import Auth
 from files import Files
 from share import Shares, candidate_for, without_candidates
 from sound import Sound, clock
 from update import RESTART, Updater, installed
+from voice import ASK, Phrases, Voice
 
 HERE = Path(__file__).resolve().parent
 WEB = HERE / "web"
@@ -47,6 +49,7 @@ MAX_DELAY = 0.25  # the same for video: pause when a frame has been on its way t
 MIN_RATE = 0.25  # share of the video bit rate to go down to on a slow network
 SETTLE_FRAMES = 5  # video frames after the last change, for a sharp still picture
 MAX_TEXT = 5000
+APPS_AGE = 600  # seconds to remember which programs the PC has
 STICK_SPEED = 0.8  # screen widths per second with the joystick at its edge
 STICK_SCROLL = 2400  # wheel units per second, one notch is 120
 STICK_SILENCE = 0.6  # stop when the phone has been quiet this long (it repeats while held)
@@ -70,6 +73,8 @@ SESSIONS = web.AppKey("sessions", set)
 SOUND = web.AppKey("sound", Sound)
 JOBS = web.AppKey("jobs", set)
 UPDATER = web.AppKey("updater", Updater)
+VOICE = web.AppKey("voice", Voice)
+APPS = web.AppKey("apps", dict)
 SHARES = web.AppKey("shares", Shares)
 TAILSCALE_IP = web.AppKey("tailscale_ip", list)
 
@@ -284,6 +289,7 @@ class Session:
         self.keys_time = 0.0
         self.key_guard = None
         self.last_error = None
+        self.saying = None
         self.wake = asyncio.Event()
         self.wants_call = False
         self.call = None  # (host, number) in the video call
@@ -439,8 +445,21 @@ class Session:
                     self.move({"x": 0.5, "y": 0.5})
         elif t == "update":
             updater = self.app[UPDATER]
-            self.app[JOBS].add(job := asyncio.create_task(updater.install() if m["install"] else updater.look(True)))
-            job.add_done_callback(self.app[JOBS].discard)
+            self.job(updater.install() if m["install"] else updater.look(True))
+        elif t == "listen":  # the phone listens now, so the names will soon be needed
+            self.job(self.apps())
+        elif t == "say":
+            if self.saying and not self.saying.done():
+                await self.said("Vänta lite, det förra kommandot är inte klart.", ok=False)
+            else:
+                self.saying = self.job(self.say([str(x)[:300] for x in m["texts"][:5]], m.get("sure") is True))
+        elif t == "phrases":
+            phrases, note = self.app[VOICE].phrases, None
+            if "save" in m:
+                note = phrases.save(m["save"]["say"], str(m["save"]["do"]).split("\n"))
+            elif "remove" in m:
+                phrases.remove(m["remove"])
+            await self.ws.send_json({"t": t, "all": phrases.all, "note": note, "saved": "save" in m and not note})
         elif t == "call":
             self.wants_call = bool(m["on"])
             self.start_call()
@@ -461,6 +480,67 @@ class Session:
             self.refresh()
         else:
             raise ValueError("unknown command")
+
+    def job(self, work):
+        self.app[JOBS].add(job := asyncio.create_task(work))
+        job.add_done_callback(self.app[JOBS].discard)
+        return job
+
+    # ---------- voice commands ----------
+
+    async def apps(self):
+        known = self.app[APPS]
+        async with known.setdefault("turn", asyncio.Lock()):
+            if time.monotonic() - known.get("at", -APPS_AGE) >= APPS_AGE:
+                known["all"] = await asyncio.to_thread(self.pc.apps) or {}
+                known["at"] = time.monotonic()
+        return known["all"]
+
+    async def said(self, note, **more):
+        try:
+            await self.ws.send_json({"t": "said", "note": note, **more})
+        except ConnectionError:
+            pass
+
+    async def say(self, texts, sure):
+        try:
+            if self.pc.is_locked():
+                return await self.said("Datorn är låst, så det går inte.", ok=False)
+            note, steps = self.app[VOICE].understand(texts, await self.apps(), self.pc.folders() or {})
+            if not steps:
+                return await self.said(note, ok=False)
+            power = next((s["how"] for s in steps if s["t"] == "power"), None)
+            if power and not sure:
+                return await self.said(ASK[power], ask=texts)
+            slow = any(s["t"] == "call" for s in steps)
+            await self.said(note + "…" * slow, ok=True, busy=slow)
+            for n, step in enumerate(steps):
+                if n and steps[n - 1]["t"] in ("open", "web", "call"):
+                    await asyncio.sleep(1)  # time for the window to open
+                await self.do(step)
+            if slow:
+                await self.said(note + ". Klart.", ok=True)
+        except discord.Problem as e:
+            await self.said(str(e), ok=False)
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            print("Röstkommandot gick inte:", repr(e))
+            await self.said("Det gick inte. Orsaken står i fönstret på datorn.", ok=False)
+
+    async def do(self, step):
+        t = step["t"]
+        if t == "key":
+            for _ in range(step["times"]):
+                self.pc.press(step["key"], step["mods"])
+        elif t in ("open", "web"):
+            await asyncio.to_thread(self.pc.launch, step["url" if t == "web" else "target"])
+        elif t == "call":
+            await asyncio.to_thread(discord.call, self.pc, step["name"])
+        elif t == "power":
+            await asyncio.to_thread(self.pc.power, step["how"])
+        elif t == "swap":
+            await self.said("Byter skärm" if len(self.monitors) > 1 else "Datorn har bara en skärm.", ok=len(self.monitors) > 1, swap=len(self.monitors) > 1)
+        else:
+            await self.handle(step)
 
     def refresh(self):
         self.force = True
@@ -673,6 +753,8 @@ def make_app(auth, pc, config, hosts=(), data=None):
     app[TAILSCALE_IP] = []
     app[JOBS] = set()
     app[UPDATER] = Updater(data or Path(tempfile.gettempdir()), lambda state: tell_all(app, state))
+    app[VOICE] = Voice(Phrases((data or Path(tempfile.gettempdir())) / "fraser.json"), config["program"])
+    app[APPS] = {}
     files = Files(pc.folders)
     app.on_response_prepare.append(add_headers)
     app.router.add_get("/", index)

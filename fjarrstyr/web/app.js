@@ -55,6 +55,7 @@ function connect() {
     if (monitor) send({ t: 'monitor', i: monitor });  // the screen used last time
     if (canCall()) send({ t: 'call', on: true });
     if (soundOn) openSound();
+    if (toSay) { send(toSay); toSay = null; }
   };
   sock.onmessage = async (e) => {
     if (typeof e.data === 'string') return onInfo(JSON.parse(e.data));
@@ -245,6 +246,8 @@ function decode(data) {
 }
 function onInfo(m) {
   if (m.t === 'update') onUpdate(m);
+  if (m.t === 'said') onSaid(m);
+  if (m.t === 'phrases') onPhrases(m);
   if (m.t === 'offer') onOffer(m);
   if (m.t === 'candidate') onCandidate(m);
   if (m.t === 'call_ended') { stopCall(); draw(); }
@@ -695,8 +698,84 @@ document.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => {
     if (o.dataset.tab === 'mouse') { $('mouse').hidden = $('game').hidden = !on; $('app').classList.toggle('mouse', on); $('esc').hidden = !on || !stick.game; }
     else $('p-' + o.dataset.tab).hidden = !on;
     if (o.dataset.tab === 'files' && on) showFiles();
+    if (o.dataset.tab === 'more' && on) send({ t: 'phrases' });
   });
 });
+
+// ---------- voice ----------
+// The phone's own speech recognition turns the voice into text, and the computer decides what to do.
+let toSay = null, voiceTimer = 0, asked = null;
+let tongue = localStorage.getItem('tongue') || (/^sv/i.test(navigator.language) ? 'sv-SE' : 'en-US');
+function showVoice(text, { form = false, sure = false, stay = 0 } = {}) {
+  clearTimeout(voiceTimer);
+  $('said').textContent = text; $('sayForm').hidden = !form; $('sure').hidden = !sure; $('voice').hidden = false;
+  if (stay) voiceTimer = setTimeout(hideVoice, stay);
+}
+function hideVoice() { clearTimeout(voiceTimer); $('voice').hidden = true; asked = null; }
+function say(texts, sure) {
+  const m = { t: 'say', texts, sure };
+  showVoice(`”${texts[0]}”`);
+  if (!send(m)) toSay = m;  // the connection comes back in a moment
+}
+function typeInstead(why) { showVoice(why, { form: true }); $('sayText').focus(); }
+$('talk').onclick = () => {
+  if (!$('voice').hidden && !$('sayForm').hidden) return hideVoice();
+  send({ t: 'listen' });
+  if (!window.FjarrstyrVoice) {
+    return typeInstead(/; wv\)/.test(navigator.userAgent)
+      ? `Skriv ett kommando, eller tryck på mikrofonen på tangentbordet. För att bara kunna prata: hämta nya appen på ${location.host}/app i Chrome.`
+      : 'Skriv ett kommando, eller tryck på mikrofonen på tangentbordet.');
+  }
+  if (audio) audio.suspend();  // or the phone hears the computer instead
+  showVoice('Lyssnar…');
+  window.FjarrstyrVoice.listen(tongue);
+};
+// Called by the Android app: what it may have been, the best guess first. Null if the phone can't listen.
+function onHeard(texts) {
+  if (audio && soundOn) audio.resume();
+  if (!texts) return typeInstead('Mobilen har ingen röstigenkänning. Skriv kommandot i stället.');
+  if (!texts.length) return showVoice('Jag hörde inget. Tryck på Röst och försök igen.', { stay: 4000 });
+  say(texts);
+}
+$('sayForm').onsubmit = (e) => {
+  e.preventDefault();
+  const text = $('sayText').value.trim();
+  if (!text) return;
+  $('sayText').value = ''; $('sayText').blur();
+  say([text]);
+};
+function onSaid(m) {
+  if (m.swap) $('swap').click();
+  asked = m.ask || null;
+  showVoice(m.note, m.ask ? { sure: true } : { stay: m.busy ? 0 : m.ok ? 3000 : 8000 });
+}
+$('yes').onclick = () => { if (asked) say(asked, true); };
+$('no').onclick = hideVoice;
+canvas.addEventListener('pointerdown', () => { if (!asked) hideVoice(); });
+
+function showTongue() {
+  document.querySelectorAll('[data-tongue]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.tongue === tongue));
+}
+document.querySelectorAll('[data-tongue]').forEach((b) => b.onclick = () => {
+  tongue = b.dataset.tongue; localStorage.setItem('tongue', tongue); showTongue();
+});
+function onPhrases(m) {
+  fill($('phrases'), m.all.map((p) => {
+    const line = document.createElement('div'), text = document.createElement('div'), what = document.createElement('small');
+    line.className = 'phrase';
+    text.textContent = `”${p.say}”`; what.textContent = p.do.join(' → '); text.append(what);
+    line.append(text,
+      button('Ändra', () => { $('phraseSay').value = p.say; $('phraseDo').value = p.do.join('\n'); $('phraseDo').focus(); }),
+      button('Ta bort', () => { if (confirm(`Ta bort ”${p.say}”?`)) send({ t: 'phrases', remove: p.say }); }));
+    return line;
+  }));
+  $('phraseNote').textContent = m.saved ? 'Sparat. Tryck på Röst och prova.' : m.note || '';
+  if (m.saved) $('phraseSay').value = $('phraseDo').value = '';
+}
+$('phraseForm').onsubmit = (e) => {
+  e.preventDefault();
+  if (!send({ t: 'phrases', save: { say: $('phraseSay').value, do: $('phraseDo').value } })) $('phraseNote').textContent = 'Når inte datorn. Försök igen.';
+};
 
 // ---------- files ----------
 const oldApp = /; wv\)/.test(navigator.userAgent) && !/FjarrstyrApp/.test(navigator.userAgent);
@@ -810,4 +889,4 @@ if (window.visualViewport) visualViewport.addEventListener('resize', fitHeight);
 new ResizeObserver(draw).observe(canvas);
 if (localStorage.getItem('paired')) $('app').hidden = false;  // show "Ansluter…" at once
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js');
-fitHeight(); showQuality(); start();
+fitHeight(); showQuality(); showTongue(); start();

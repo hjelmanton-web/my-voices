@@ -16,6 +16,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.speech.RecognizerIntent;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -26,6 +27,7 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
+import android.webkit.JavascriptInterface;
 import android.webkit.MimeTypeMap;
 import android.webkit.SslErrorHandler;
 import android.webkit.ValueCallback;
@@ -43,6 +45,10 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import java.util.ArrayList;
+
+import org.json.JSONArray;
 
 /** Asks for the PC's address once, then shows the app that the PC serves. */
 public class MainActivity extends Activity {
@@ -62,7 +68,8 @@ public class MainActivity extends Activity {
     private boolean loading;
     private ValueCallback<Uri[]> picking;  // the page waits for files from the phone
     private String waitingDownload;
-    private static final int PICK = 1, STORAGE = 2;
+    private static final int PICK = 1, STORAGE = 2, SPEAK = 3;
+    private boolean listening;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -233,7 +240,7 @@ public class MainActivity extends Activity {
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
         s.setTextZoom(100);
-        s.setUserAgentString(s.getUserAgentString() + " FjarrstyrApp/2");  // tells the page that files work
+        s.setUserAgentString(s.getUserAgentString() + " FjarrstyrApp/3");  // tells the page that files work
         w.setWebChromeClient(new WebChromeClient() {  // also needed for confirm()
             @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> done, FileChooserParams p) {
                 if (picking != null) picking.onReceiveValue(null);
@@ -249,6 +256,7 @@ public class MainActivity extends Activity {
                 return true;
             }
         });
+        w.addJavascriptInterface(new Voice(), "FjarrstyrVoice");  // only the PC's own page is ever shown
         w.setDownloadListener(new DownloadListener() {
             @Override public void onDownloadStart(String url, String agent, String disposition, String type, long size) {
                 download(url);
@@ -277,9 +285,48 @@ public class MainActivity extends Activity {
         return w;
     }
 
+    // ---------- voice ----------
+
+    /** What the page can ask the app to do. */
+    private class Voice {
+        @JavascriptInterface public void listen(final String language) {
+            handler.post(new Runnable() {
+                @Override public void run() { startListening(language); }
+            });
+        }
+    }
+
+    /** Shows the phone's own "speak now" window, so the app itself needs no access to the microphone. */
+    private void startListening(String language) {
+        if (listening) return;
+        Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language)
+                .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+                .putExtra(RecognizerIntent.EXTRA_PROMPT, "Vad ska datorn göra?");
+        try {
+            listening = true;
+            startActivityForResult(i, SPEAK);
+        } catch (RuntimeException e) {
+            heard("null");
+        }
+    }
+
+    private void heard(String texts) {
+        listening = false;
+        web.evaluateJavascript("onHeard(" + texts + ")", null);
+    }
+
     // ---------- files ----------
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
+        if (request == SPEAK) {
+            ArrayList<String> texts = result == RESULT_OK && data != null
+                    ? data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS) : null;
+            heard(texts == null ? "[]" : new JSONArray(texts).toString());
+            return;
+        }
         if (request != PICK || picking == null) return;
         Uri[] files = null;
         if (result == RESULT_OK && data != null) {
@@ -338,7 +385,7 @@ public class MainActivity extends Activity {
     @Override protected void onPause() {
         super.onPause();
         CookieManager.getInstance().flush();  // remember the pairing
-        web.onPause();  // the page then stops the picture, so it uses no mobile data
+        if (!listening) web.onPause();  // the page then stops the picture, so it uses no mobile data
     }
 
     @Override protected void onResume() {

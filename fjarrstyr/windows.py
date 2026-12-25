@@ -1,10 +1,14 @@
 """Everything that touches Windows: mouse, keyboard, screen capture, power."""
 import ctypes
+import json
 import os
+import re
 import subprocess
 import time
 import uuid
+import winreg
 from ctypes import wintypes
+from pathlib import Path
 
 import mss
 
@@ -12,6 +16,7 @@ user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
 ULONG_PTR = ctypes.c_size_t
+WINDOW_CALLBACK = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
 
 class MOUSEINPUT(ctypes.Structure):
@@ -56,6 +61,7 @@ KEYS = {
     "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22, "win": 0x5B,
     "mute": 0xAD, "voldown": 0xAE, "volup": 0xAF,
     "next": 0xB0, "prev": 0xB1, "playpause": 0xB3,
+    "discordcall": 0xDE,  # what Discord sees as Ctrl+', whatever the keyboard layout
     **{f"f{n}": 0x6F + n for n in range(1, 13)},
 }
 EXTENDED_KEYS = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2E, 0x5B,
@@ -184,6 +190,104 @@ def launch(target):
     os.startfile(target)
 
 
+def power(how):
+    if how == "lock":
+        lock()
+    elif how == "sleep":
+        ctypes.windll.powrprof.SetSuspendState(False, False, False)
+    else:  # programs get to ask about unsaved work
+        subprocess.run(["shutdown", {"off": "/s", "restart": "/r"}[how], "/t", "5"], check=True,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+def _title(window):
+    text = ctypes.create_unicode_buffer(512)
+    user32.GetWindowTextW(window, text, 512)
+    return text.value
+
+
+def _program(window):
+    """The file name of the program that has the window."""
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(window, ctypes.byref(pid))
+    process = kernel32.OpenProcess(0x1000, False, pid)
+    if not process:
+        return ""
+    path, size = ctypes.create_unicode_buffer(1024), wintypes.DWORD(1024)
+    found = kernel32.QueryFullProcessImageNameW(process, 0, path, ctypes.byref(size))
+    kernel32.CloseHandle(process)
+    return os.path.basename(path.value) if found else ""
+
+
+def front_window():
+    """(program, title) of the window in use."""
+    window = user32.GetForegroundWindow()
+    return (_program(window), _title(window)) if window else ("", "")
+
+
+def focus(programs):
+    """Bring one of the programs' windows to the front. False if none has a window."""
+    found = []
+
+    @WINDOW_CALLBACK
+    def look(window, _):
+        if user32.IsWindowVisible(window) and _title(window) and _program(window).lower() in programs:
+            found.append(window)
+        return not found
+    user32.EnumWindows(look, 0)
+    if not found:
+        return False
+    if user32.GetForegroundWindow() != found[0]:
+        if user32.IsIconic(found[0]):
+            user32.ShowWindow(found[0], 9)
+        # Windows only lets the program with the latest input change the window in front.
+        # 0xFF is a key that doesn't exist, so nothing else reacts to it.
+        _send(_vk(0xFF), _vk(0xFF, True))
+        user32.SetForegroundWindow(found[0])
+    return True
+
+
+def apps():
+    """{name: what to launch} for the programs and games on this PC."""
+    found = {}
+    env = os.environ.get
+    places = [os.path.join(p, r"Microsoft\Windows\Start Menu\Programs") for p in (env("ProgramData"), env("APPDATA")) if p]
+    places += [os.path.join(p, "Desktop") for p in (env("PUBLIC"), env("USERPROFILE")) if p]
+    for place in [*places, folders().get("Skrivbord", "")]:
+        for folder, _, names in os.walk(place) if place else ():
+            for name in names:
+                base, kind = os.path.splitext(name)
+                if kind.lower() in (".lnk", ".url"):
+                    found.setdefault(base, os.path.join(folder, name))
+    try:  # also has the programs from Microsoft Store
+        out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                              "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | ConvertTo-Json -Compress"],
+                             capture_output=True, timeout=30, creationflags=subprocess.CREATE_NO_WINDOW).stdout
+        listed = json.loads(out.decode("utf-8", "replace") or "[]")
+        for app in listed if isinstance(listed, list) else [listed]:
+            found.setdefault(app["Name"], "shell:AppsFolder\\" + app["AppID"])
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        pass
+    found.update({name: f"steam://rungameid/{number}" for name, number in _steam_games() if name not in found})
+    skip = ("uninstall", "avinstallera", "readme", "manual", "website", "release notes")
+    return {name: target for name, target in found.items() if not any(s in name.lower() for s in skip)}
+
+
+def _steam_games():
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as steam:
+            home = Path(winreg.QueryValueEx(steam, "SteamPath")[0])
+        text = (home / "steamapps/libraryfolders.vdf").read_text("utf-8", "replace")
+        libraries = {home, *(Path(p.replace("\\\\", "\\")) for p in re.findall(r'"path"\s+"(.+?)"', text))}
+        for library in libraries:
+            for file in (library / "steamapps").glob("appmanifest_*.acf"):
+                name = re.search(r'"name"\s+"(.+?)"', file.read_text("utf-8", "replace"))
+                if name and "redistributable" not in name[1].lower():
+                    yield name[1], file.stem.split("_")[1]
+    except OSError:
+        pass
+
+
 def keep_awake(display=False):
     # Lasts as long as the calling thread lives; call from the main thread.
     kernel32.SetThreadExecutionState(0x80000000 | 0x1 | (0x2 if display else 0))
@@ -229,7 +333,7 @@ def quiet_start():
 
 def tuck_away(title):
     """Minimise the window with this title."""
-    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    @WINDOW_CALLBACK
     def look(window, _):
         text = ctypes.create_unicode_buffer(200)
         user32.GetWindowTextW(window, text, 200)

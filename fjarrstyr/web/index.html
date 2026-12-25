@@ -35,8 +35,20 @@
       <button id="swap" hidden></button>
       <button id="game" aria-pressed="false" hidden>WASD</button>
       <button id="sound" aria-pressed="false">Ljud</button>
+      <button id="talk">Röst</button>
       <button id="esc" data-hold="esc" hidden>Esc</button>
       <button id="fit" hidden>Visa hela</button>
+    </div>
+    <div id="voice" hidden>
+      <p id="said" role="status"></p>
+      <form id="sayForm" hidden>
+        <input id="sayText" aria-label="Kommando" placeholder="Till exempel: öppna YouTube" autocomplete="off">
+        <button class="primary">Kör</button>
+      </form>
+      <div id="sure" hidden>
+        <button id="yes" class="danger">Ja</button>
+        <button id="no">Nej</button>
+      </div>
     </div>
     <div id="mouse" hidden>
       <div id="walk" class="stick" role="group" aria-label="Styrspak för W, A, S och D">
@@ -136,6 +148,23 @@
         <button data-quality="high">Hög</button>
       </div>
       <p id="stats"></p>
+      <h2>Röst</h2>
+      <p>Tryck på <b>Röst</b> uppe på bilden och säg till exempel ”öppna YouTube”, ”volym 50”, ”pausa”, ”byt skärm” eller
+        ”ring Anna på Discord”. Du kan blanda svenska och engelska kommandon.</p>
+      <div class="keys" id="tongue">
+        <button data-tongue="sv-SE">Jag talar svenska</button>
+        <button data-tongue="en-US">I speak English</button>
+      </div>
+      <h2>Egna fraser</h2>
+      <div id="phrases"></div>
+      <form id="phraseForm">
+        <label for="phraseSay">När jag säger</label>
+        <input id="phraseSay" maxlength="100" autocomplete="off" placeholder="god natt">
+        <label for="phraseDo">ska detta hända (ett kommando per rad)</label>
+        <textarea id="phraseDo" rows="2" placeholder="pausa&#10;stäng av datorn"></textarea>
+        <button class="primary">Spara frasen</button>
+      </form>
+      <p id="phraseNote" role="status"></p>
       <h2>Version</h2>
       <p id="version"></p>
       <button id="update">Sök efter ny version</button>
