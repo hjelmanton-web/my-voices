@@ -7,6 +7,7 @@ import argparse
 import asyncio
 import ipaddress
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -30,6 +31,9 @@ QUALITY = {  # max width, JPEG quality, frames per second
 }
 MAX_IN_FLIGHT = 2  # frames sent but not yet drawn, keeps the delay short on slow networks
 MAX_TEXT = 5000
+STICK_SPEED = 0.8  # screen widths per second with the joystick at its edge
+STICK_SCROLL = 2400  # wheel units per second, one notch is 120
+STICK_SILENCE = 0.6  # stop when the phone has been quiet this long (it repeats while held)
 DEFAULT_CONFIG = {
     "port": 8765,
     "program": [
@@ -127,6 +131,13 @@ async def websocket(request):
 
 # ---------- one connected phone ----------
 
+def number(value, low, high):
+    value = float(value)
+    if math.isnan(value):
+        raise ValueError("not a number")
+    return min(max(value, low), high)
+
+
 class Session:
     def __init__(self, app, ws, token):
         self.app, self.ws, self.token = app, ws, token
@@ -138,6 +149,10 @@ class Session:
         self.in_flight = 0
         self.force = True
         self.held = set()
+        self.cur = None
+        self.stick = (0.0, 0.0, 0.0)
+        self.stick_time = 0.0
+        self.driver = None
         self.last_error = None
         self.wake = asyncio.Event()
 
@@ -167,14 +182,24 @@ class Session:
             sessions.discard(self)
             if not sessions:
                 self.pc.keep_awake(display=False)
-            stream.cancel()
-            await asyncio.gather(stream, return_exceptions=True)
+            tasks = [t for t in (stream, self.driver) if t]
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
-    def move(self, m):
+    def monitor(self):
         if not self.monitors:
             raise ValueError("no screen yet")
-        mon = self.monitors[min(self.index, len(self.monitors) - 1)]
-        x, y = (min(max(float(m[k]), 0.0), 1.0) for k in ("x", "y"))
+        return self.monitors[min(self.index, len(self.monitors) - 1)]
+
+    def go(self, m):
+        """Move to the point in the message, if it has one."""
+        if "x" in m:
+            self.move(m)
+
+    def move(self, m):
+        mon = self.monitor()
+        x, y = (number(m[k], 0, 1) for k in ("x", "y"))
         self.pc.move(mon["left"] + int(x * (mon["width"] - 1)), mon["top"] + int(y * (mon["height"] - 1)))
 
     async def handle(self, m):
@@ -185,22 +210,25 @@ class Session:
         elif t == "move":
             self.move(m)
         elif t == "click":
-            self.move(m)
+            self.go(m)
             self.pc.click("right" if m.get("button") == "right" else "left")
-        elif t == "down":
-            self.move(m)
-            self.held.add("left")
-            self.pc.button("left", True)
-        elif t == "up":
-            if "x" in m:
-                self.move(m)
-            if "left" in self.held:
-                self.held.discard("left")
-                self.pc.button("left", False)
+        elif t in ("down", "up"):
+            name = "right" if m.get("button") == "right" else "left"
+            self.go(m)
+            if t == "down":
+                self.held.add(name)
+                self.pc.button(name, True)
+            elif name in self.held:
+                self.held.discard(name)
+                self.pc.button(name, False)
         elif t == "scroll":
-            self.move(m)
-            dx, dy = (int(min(max(float(m.get(k, 0)), -2400), 2400)) for k in ("dx", "dy"))
-            self.pc.scroll(dx, dy)
+            self.go(m)
+            self.pc.scroll(*(int(number(m.get(k, 0), -2400, 2400)) for k in ("dx", "dy")))
+        elif t == "stick":
+            self.stick = tuple(number(m.get(k, 0), -1, 1) for k in ("x", "y", "scroll"))
+            self.stick_time = time.monotonic()
+            if any(self.stick) and (self.driver is None or self.driver.done()):
+                self.driver = asyncio.create_task(self.drive())
         elif t == "text":
             self.pc.type_text(str(m["text"])[:MAX_TEXT])
         elif t == "key":
@@ -221,6 +249,10 @@ class Session:
         elif t == "monitor":
             self.index = max(0, int(m["i"]))
             self.refresh()
+            if self.monitors:  # bring the mouse along
+                mon, (x, y) = self.monitor(), self.pc.cursor()
+                if not (0 <= x - mon["left"] < mon["width"] and 0 <= y - mon["top"] < mon["height"]):
+                    self.move({"x": 0.5, "y": 0.5})
         elif t == "view":
             self.viewing = bool(m["on"])
             self.in_flight = 0
@@ -232,12 +264,49 @@ class Session:
         self.force = True
         self.wake.set()
 
+    async def drive(self):
+        """Moves the mouse while the joystick is held. Runs here rather than in the phone,
+        so that the movement is even also on a slow connection."""
+        fx = fy = wheel = 0.0
+        last = time.monotonic()
+        try:
+            while any(self.stick) and time.monotonic() - self.stick_time < STICK_SILENCE:
+                await asyncio.sleep(1 / 60)
+                now = time.monotonic()
+                dt, last = min(now - last, 0.05), now
+                x, y, scroll = self.stick
+                if x or y:
+                    mon = self.monitor()
+                    # Squared, for precise small movements and fast large ones.
+                    step = min(1.0, math.hypot(x, y)) * STICK_SPEED * mon["width"] * dt
+                    fx, fy = fx + x * step, fy + y * step
+                    dx, dy = int(fx), int(fy)
+                    fx, fy = fx - dx, fy - dy
+                    cx, cy = self.pc.cursor()
+                    self.pc.move(min(max(cx + dx, mon["left"]), mon["left"] + mon["width"] - 1),
+                                 min(max(cy + dy, mon["top"]), mon["top"] + mon["height"] - 1))
+                    await self.send_cursor(mon)
+                wheel += scroll * abs(scroll) * STICK_SCROLL * dt
+                if abs(wheel) >= 40:
+                    self.pc.scroll(0, int(wheel))
+                    wheel -= int(wheel)
+        except (ConnectionError, ValueError):
+            pass
+
+    async def send_cursor(self, mon):
+        x, y = self.pc.cursor()
+        cur = {"t": "cursor", "x": round((x - mon["left"]) / mon["width"], 4),
+               "y": round((y - mon["top"]) / mon["height"], 4)}
+        if cur != self.cur:
+            self.cur = cur
+            await self.ws.send_json(cur)
+
     async def stream(self):
         # Windows screen capture must stay on one thread, so each session has its own.
         pool = ThreadPoolExecutor(1)
         loop = asyncio.get_running_loop()
         screen = await loop.run_in_executor(pool, self.pc.Screen)
-        state = cur = None
+        state = None
         next_check = time.monotonic() + 5
         try:
             while not self.ws.closed:
@@ -267,12 +336,7 @@ class Session:
                     self.force = True
                     await asyncio.sleep(1)
                     continue
-                mon, (x, y) = monitors[index], self.pc.cursor()
-                new_cur = {"t": "cursor", "x": round((x - mon["left"]) / mon["width"], 4),
-                           "y": round((y - mon["top"]) / mon["height"], 4)}
-                if new_cur != cur:
-                    cur = new_cur
-                    await self.ws.send_json(cur)
+                await self.send_cursor(monitors[index])
                 if frame is not None:
                     self.in_flight += 1
                     await self.ws.send_bytes(frame)

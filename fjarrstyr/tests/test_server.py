@@ -28,12 +28,17 @@ class FakePC:
     def __init__(self):
         self.calls = []
         self.locked = False
+        self.at = 0, 0
 
     def is_locked(self):
         return self.locked
 
     def cursor(self):
-        return 0, 0
+        return self.at
+
+    def move(self, x, y):
+        self.at = x, y
+        self.calls.append(("move", x, y))
 
     def __getattr__(self, name):
         return lambda *a, **k: self.calls.append((name, *a))
@@ -148,10 +153,54 @@ async def test_second_monitor(client, auth, pc):
     ws = await open_ws(client)
     await ws.send_json({"t": "monitor", "i": 1})
     await settle(ws)
+    assert ("move", -501, 250) in pc.calls  # the mouse comes along
     pc.calls.clear()
+    await ws.send_json({"t": "monitor", "i": 1})  # already there: left alone
     await ws.send_json({"t": "move", "x": 0.5, "y": 0})
     await settle(ws)
     assert pc.calls == [("move", -501, 0)]
+
+
+async def test_click_and_drag_where_the_mouse_is(client, auth, pc):
+    await do_pair(client, auth)
+    ws = await open_ws(client)
+    pc.calls.clear()
+    for m in ({"t": "down"}, {"t": "up"}, {"t": "down", "button": "right"}, {"t": "up", "button": "right"},
+              {"t": "up"}, {"t": "scroll", "dy": -120}):
+        await ws.send_json(m)
+    await settle(ws)
+    assert pc.calls == [("button", "left", True), ("button", "left", False), ("button", "right", True),
+                        ("button", "right", False), ("scroll", 0, -120)]
+
+
+async def test_joystick_moves_scrolls_and_stops(client, auth, pc):
+    await do_pair(client, auth)
+    ws = await open_ws(client)
+    pc.at = 100, 100
+    await ws.send_json({"t": "stick", "x": 1, "y": 0})
+    await server.asyncio.sleep(0.3)
+    await ws.send_json({"t": "stick", "scroll": 1})
+    await server.asyncio.sleep(0.3)
+    await ws.send_json({"t": "stick"})
+    await settle(ws)
+    x, y = pc.at
+    assert 180 < x < 420 and y == 100
+    scrolled = sum(c[2] for c in pc.calls if c[0] == "scroll")
+    assert 300 < scrolled < 1000
+    await server.asyncio.sleep(0.1)
+    assert pc.at == (x, y)
+
+
+async def test_joystick_stops_at_the_edge_and_when_the_phone_goes_quiet(client, auth, pc):
+    await do_pair(client, auth)
+    ws = await open_ws(client)
+    pc.at = 20, 250
+    await ws.send_json({"t": "stick", "x": -1, "y": 0})
+    await server.asyncio.sleep(server.STICK_SILENCE + 0.2)
+    assert pc.at == (0, 250)
+    pc.calls.clear()
+    await server.asyncio.sleep(0.1)
+    assert pc.calls == []
 
 
 async def test_bad_messages_do_not_disconnect(client, auth, pc):
@@ -159,7 +208,8 @@ async def test_bad_messages_do_not_disconnect(client, auth, pc):
     ws = await open_ws(client)
     pc.calls.clear()
     for raw in ("x", "[]", "1", "{}", '{"t":"nope"}', '{"t":"launch","i":-1}', '{"t":"launch","i":99}',
-                '{"t":"move","x":NaN,"y":0}', '{"t":"quality","value":[]}', '{"t":"monitor","i":Infinity}'):
+                '{"t":"move","x":NaN,"y":0}', '{"t":"quality","value":[]}', '{"t":"monitor","i":Infinity}',
+                '{"t":"stick","x":NaN}', '{"t":"scroll","dy":NaN}'):
         await ws.send_str(raw)
     await settle(ws)
     assert pc.calls == []

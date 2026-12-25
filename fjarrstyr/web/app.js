@@ -8,6 +8,7 @@ let cursor = null;                         // mouse pointer, 0..1
 let view = { zoom: 1, x: 0, y: 0 };        // x, y: pan in CSS pixels from centred
 let quality = localStorage.getItem('quality') || 'mid';
 const mods = new Set();
+let monitor = Number(localStorage.getItem('monitor')) || 0, monitors = 1;
 
 // ---------- connection ----------
 function send(m) {
@@ -41,7 +42,11 @@ function connect() {
   status('Ansluter…');
   const sock = ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
   sock.binaryType = 'blob';
-  sock.onopen = () => { retry = 0; send({ t: 'quality', value: quality }); };
+  sock.onopen = () => {
+    retry = 0;
+    send({ t: 'quality', value: quality });
+    if (monitor) send({ t: 'monitor', i: monitor });  // the screen used last time
+  };
   sock.onmessage = async (e) => {
     if (typeof e.data === 'string') return onInfo(JSON.parse(e.data));
     try {
@@ -61,16 +66,16 @@ function decode(blob) {
   });
 }
 function onInfo(m) {
-  if (m.t === 'cursor') { cursor = m; draw(); }
+  if (m.t === 'cursor') { cursor = m; followCursor(); draw(); }
   if (m.t === 'error') { status(m.text); setTimeout(() => status(''), 3000); }
   if (m.t === 'state') {
     status({
       locked: 'Datorn är låst eller visar en säkerhetsfråga. Det går inte att styra härifrån, den måste låsas upp på plats.',
       capture: 'Datorn svarar men skickar ingen bild just nu. Försöker igen… Orsaken står i fönstret på datorn.',
     }[m.problem] || '');
-    $('monitorBox').hidden = m.monitors < 2;
-    fill($('monitors'), Array.from({ length: m.monitors }, (_, i) =>
-      button(`Skärm ${i + 1}`, () => { resetView(); send({ t: 'monitor', i }); }, i === m.monitor)));
+    if (m.monitors) { monitors = m.monitors; monitor = m.monitor; }
+    $('swap').hidden = monitors < 2;
+    $('swap').textContent = `Byt skärm (${monitor + 1} av ${monitors})`;
   }
 }
 document.addEventListener('visibilitychange', () => {
@@ -116,6 +121,12 @@ function paint() {
 }
 function resetView() { view = { zoom: 1, x: 0, y: 0 }; draw(); }
 $('fit').onclick = resetView;
+$('swap').onclick = () => {
+  const i = (monitor + 1) % monitors;
+  localStorage.setItem('monitor', i);
+  resetView();
+  send({ t: 'monitor', i });
+};
 
 // ---------- touch ----------
 const HOLD_MS = 450, SLOP = 10;
@@ -205,6 +216,77 @@ canvas.addEventListener('pointerup', lift);
 canvas.addEventListener('pointercancel', lift);
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
+// ---------- mouse controls ----------
+const stick = { x: 0, y: 0, scroll: 0 };
+let stickTimer = 0;
+function sendStick() {
+  send({ t: 'stick', ...stick });
+  clearInterval(stickTimer);
+  // Repeated while held: the computer stops by itself if the phone goes quiet.
+  if (stick.x || stick.y || stick.scroll) stickTimer = setInterval(() => send({ t: 'stick', ...stick }), 150);
+}
+function hold(el, on, off) {
+  // One finger per control, so that two thumbs can use two controls at once.
+  let id = null;
+  el.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    if (id !== null) return;
+    id = e.pointerId;
+    try { el.setPointerCapture(id); } catch { /* finger already lifted */ }
+    on(e, true);
+  });
+  el.addEventListener('pointermove', (e) => { if (e.pointerId === id) on(e, false); });
+  const end = (e) => { if (e.pointerId === id) { id = null; off(); } };
+  el.addEventListener('pointerup', end);
+  el.addEventListener('pointercancel', end);
+  el.addEventListener('lostpointercapture', end);
+  el.addEventListener('contextmenu', (e) => e.preventDefault());
+}
+function tick() { if (navigator.vibrate) navigator.vibrate(10); }
+
+let stickQueued = false;
+hold($('stick'), (e) => {
+  const b = $('stick').getBoundingClientRect(), reach = b.width / 2 - 20;
+  let x = (e.clientX - b.left - b.width / 2) / reach, y = (e.clientY - b.top - b.height / 2) / reach;
+  const d = Math.hypot(x, y);
+  if (d > 1) { x /= d; y /= d; }
+  $('knob').style.transform = `translate(${x * reach}px, ${y * reach}px)`;
+  const still = d < 0.12;  // a resting thumb does not move the mouse
+  stick.x = still ? 0 : +x.toFixed(3);
+  stick.y = still ? 0 : +y.toFixed(3);
+  if (!stickQueued) { stickQueued = true; requestAnimationFrame(() => { stickQueued = false; sendStick(); }); }
+}, () => { stick.x = stick.y = 0; $('knob').style.transform = ''; sendStick(); });
+
+let wheelSince = 0;
+hold($('wheel'), (e, first) => {
+  const b = $('wheel').getBoundingClientRect();
+  const v = Math.min(1, Math.max(-1, (b.top + b.height / 2 - e.clientY) / (b.height / 2)));
+  if (first) {  // a tap is one notch, holding keeps scrolling
+    wheelSince = performance.now();
+    $('wheel').classList.add('on'); tick();
+    send({ t: 'scroll', dy: v > 0 ? 120 : -120 });
+    clearTimeout(hold.wheel);
+    hold.wheel = setTimeout(sendStick, 300);
+  }
+  stick.scroll = +v.toFixed(3);
+  if (performance.now() - wheelSince > 300) sendStick();
+}, () => { clearTimeout(hold.wheel); $('wheel').classList.remove('on'); stick.scroll = 0; sendStick(); });
+
+document.querySelectorAll('[data-click]').forEach((b) => {
+  const button = b.dataset.click;
+  // Pressed and released like a real button, so holding it and steering drags.
+  hold(b, (e, first) => { if (first) { b.classList.add('on'); tick(); send({ t: 'down', button }); } },
+    () => { b.classList.remove('on'); send({ t: 'up', button }); });
+});
+function followCursor() {
+  // When zoomed in, keep the pointer in sight while steering.
+  if (view.zoom === 1 || !(stick.x || stick.y) || !frame) return;
+  const r = rect(), w = canvas.clientWidth, h = canvas.clientHeight;
+  const x = r.x + cursor.x * r.w, y = r.y + cursor.y * r.h, mx = w * 0.25, my = h * 0.25;
+  view.x += Math.max(0, mx - x) - Math.max(0, x - (w - mx));
+  view.y += Math.max(0, my - y) - Math.max(0, y - (h - my));
+}
+
 // ---------- keyboard and buttons ----------
 function fill(box, buttons) { box.textContent = ''; box.append(...buttons); }
 function button(text, onclick, pressed) {
@@ -255,7 +337,9 @@ document.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => {
   const open = b.getAttribute('aria-pressed') !== 'true';
   document.querySelectorAll('[data-tab]').forEach((o) => {
     const on = o === b && open;
-    o.setAttribute('aria-pressed', on); $('p-' + o.dataset.tab).hidden = !on;
+    o.setAttribute('aria-pressed', on);
+    if (o.dataset.tab === 'mouse') { $('mouse').hidden = !on; $('app').classList.toggle('mouse', on); }
+    else $('p-' + o.dataset.tab).hidden = !on;
   });
 });
 

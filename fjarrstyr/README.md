@@ -28,6 +28,16 @@ Styr din Windows-dator från mobilen, även när du inte är hemma. Du ser skär
 
 Testa sedan med wifi avstängt i mobilen, så vet du att det fungerar hemifrån.
 
+## Styra
+
+- **Direkt på bilden:** tryck för att klicka, dra för att scrolla, håll in för högerklick, håll in och dra för att flytta. Zooma med två fingrar.
+- **Fliken Mus:** styrspak till vänster, scroll och klickknappar till höger. Håll in *Vänsterklick* och styr samtidigt för att dra eller markera. Vrid gärna mobilen åt sidan.
+- **Flera skärmar:** tryck på *Byt skärm* uppe till vänster. Musen följer med till den nya skärmen.
+
+## Uppdatera
+
+Stäng Fjärrstyr-fönstret, packa upp den nya zip-filen och kör `Starta.bat` i den nya mappen. Mobilen förblir kopplad. Stäng och öppna sedan appen i mobilen. Kör `Starta-med-Windows.bat` igen om du använder autostart, och kopiera över `config.json` om du har ändrat i den.
+
 ## Innan du åker hemifrån
 
 - Kör `Starta-med-Windows.bat` en gång, så startar programmet när du loggar in.
