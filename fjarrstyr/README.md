@@ -35,7 +35,7 @@ Testa sedan med wifi avstängt i mobilen, så vet du att det fungerar hemifrån.
 - **WASD:** tryck på *WASD* i fliken Mus för spelläge. Vänster styrspak håller in W, A, S och D (även snett), höger styr musen, och det finns knappar för Skift, Space och E. Kör spelet i fönster eller "kantlöst fönster" om bilden blir svart. Spel med fuskskydd kan blockera styrningen.
 - **Bilden** skickas som i ett videosamtal, med upp till 60 bilder per sekund. Därför öppnas ett litet webbläsarfönster (Chrome eller Edge) på datorn medan mobilen är ansluten, och Windows visar att skärmen delas. Låt det vara, det stängs av sig självt strax efter att mobilen kopplats från. Går videosamtalet inte att starta används en enklare bild, och orsaken står i Fjärrstyr-fönstret.
 - **Hackar bilden?** Under *Mer* står hur många bilder per sekund som kommer fram, och där kan du sänka bildkvaliteten. Video och spel drar som mest ungefär 0,7 GB i timmen på *Låg*, 1,8 GB på *Mellan* och 4,5 GB på *Hög*. När bilden står still skickas nästan inget.
-- **Ljud:** tryck på *Ljud* ovanför bilden för att höra datorn i mobilen. Det är av från början och drar ungefär 175 MB i timmen, men inget när det är tyst. Knapparna under *Knappar → Ljud på datorn* ändrar volymen på datorn.
+- **Ljud:** tryck på *Ljud* ovanför bilden för att höra datorn i mobilen. Det är av från början och drar ungefär 175 MB i timmen, men inget när det är tyst. Ljudet hålls tillbaka lika mycket som bilden är försenad, så att de stämmer överens. Båda fördröjningarna står under *Mer*. Knapparna under *Knappar → Ljud på datorn* ändrar volymen på datorn.
 - **Flera skärmar:** tryck på *Byt skärm* uppe till vänster. Musen följer med till den nya skärmen.
 
 ## Uppdatera

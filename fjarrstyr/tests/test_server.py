@@ -383,15 +383,27 @@ async def test_sound_can_be_decoded_and_silence_is_not_sent(client, auth):
     numbers = [struct.unpack_from("<I", m)[0] for m in messages]
     assert all((n - 1) % 40 < 30 for n in numbers) and numbers == sorted(numbers)
     m = messages[20]
-    assert len(m) == 12 + server.Sound.__init__.__globals__["FRAMES"]
+    assert len(m) == 16 + server.Sound.__init__.__globals__["FRAMES"]
     start = (numbers[20] - 1) * 960
-    for channel, (offset, wanted) in enumerate(((4, 20000), (8, 5000))):
+    for channel, (offset, wanted) in enumerate(((8, 20000), (12, 5000))):
         state = struct.unpack_from("<hB", m, offset)
-        pcm, _ = audioop.adpcm2lin(m[12 + channel * 480:12 + (channel + 1) * 480], 2, state)
+        pcm, _ = audioop.adpcm2lin(m[16 + channel * 480:16 + (channel + 1) * 480], 2, state)
         original = audioop.tomono(tone(start, 960, 48000), 2, 1 - channel, channel)
         assert audioop.max(original, 2) > wanted * 0.9
         error = audioop.rms(audioop.add(pcm, audioop.mul(original, 2, -1), 2), 2)
         assert error < audioop.rms(original, 2) * 0.1
+
+
+async def test_sound_says_when_it_was_played(client, auth):
+    await do_pair(client, auth)
+    ws = await open_sound(client)
+    await ws.send_str("123.5")
+    while (msg := await ws.receive(timeout=5)).type != server.WSMsgType.TEXT:
+        pass
+    answer = msg.json()
+    assert answer["asked"] == 123.5 and abs(answer["clock"] - server.clock()) < 1000
+    at = struct.unpack_from("<I", await ws.receive_bytes(timeout=5), 4)[0]
+    assert 15 <= server.clock() - at < 500
 
 
 async def test_sound_capture_stops_when_nobody_listens(client, auth):

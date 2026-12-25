@@ -13,12 +13,17 @@ FRAMES = 960  # 20 ms
 SILENCE = 2  # loudest sample that counts as silence
 
 
-def pack(number, pcm, states):
-    """One message: running number, decoder state for left and right, then 4-bit ADPCM.
+def clock():
+    """Milliseconds, for telling the phone when a sound was played on the PC."""
+    return int(time.monotonic() * 1000) & 0xFFFFFFFF
+
+
+def pack(number, at, pcm, states):
+    """One message: running number, time, decoder state for left and right, then 4-bit ADPCM.
 
     Each message can be decoded on its own, so dropping one does no lasting harm.
     """
-    head, body, after = struct.pack("<I", number & 0xFFFFFFFF), b"", []
+    head, body, after = struct.pack("<II", number & 0xFFFFFFFF, at), b"", []
     for channel, state in enumerate(states):
         mono = audioop.tomono(pcm, 2, 1 - channel, channel)
         data, new = audioop.lin2adpcm(mono, 2, state)
@@ -89,7 +94,7 @@ class Sound:
                     return
                 number += 1
                 if audioop.max(pcm, 2) > SILENCE:  # send nothing, and use no data, when silent
-                    message, states = pack(number, pcm, states)
+                    message, states = pack(number, (clock() - 1000 * FRAMES // RATE) & 0xFFFFFFFF, pcm, states)
                     self._tell(message)
         finally:
             chunks.close()

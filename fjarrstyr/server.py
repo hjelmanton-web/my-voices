@@ -24,7 +24,7 @@ from aiohttp import WSMsgType, web
 import video
 from auth import Auth
 from share import Shares, candidate_for, without_candidates
-from sound import Sound
+from sound import Sound, clock
 
 HERE = Path(__file__).resolve().parent
 WEB = HERE / "web"
@@ -182,8 +182,12 @@ async def sound(request):
     source.listen(listener)
     sender = asyncio.create_task(send())
     try:
-        async for _ in ws:
-            pass
+        async for msg in ws:
+            # The phone asks what our clock shows, to play the sound in time with the picture.
+            if msg.type == WSMsgType.TEXT:
+                await ws.send_json({"t": "clock", "asked": number(msg.data, 0, 1e15), "clock": clock()})
+    except (ValueError, ConnectionError):
+        pass
     finally:
         source.leave(listener)
         sender.cancel()

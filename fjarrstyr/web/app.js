@@ -66,6 +66,20 @@ function connect() {
 // ---------- video call ----------
 // The best way to get the picture. Until it works, or if it doesn't, the computer sends pictures as below.
 let call = null, callTries = 0;            // call.live: it is what the screen shows
+let pictures = 0;                          // delay of the pictures when there is no call, milliseconds
+function soundText() { return soundOn && soundDelay ? `, ljud ${Math.round(soundDelay)} ms` : ''; }
+function pictureDelay() { return call && call.live ? call.delay || 0 : pictures; }
+function watchDelay(c) {
+  // From when the computer captured a picture until the phone shows it.
+  const v = $('live');
+  if (c !== call || !v.requestVideoFrameCallback) return;
+  v.requestVideoFrameCallback((now, m) => {
+    if (c !== call) return;
+    const d = m.expectedDisplayTime - m.captureTime;
+    if (d > 0 && d < 3000) c.delay = c.delay ? c.delay + (d - c.delay) * 0.1 : d;
+    setTimeout(watchDelay, 100, c);
+  });
+}
 function canCall() { return !!window.RTCPeerConnection; }
 function stopCall() {
   const c = call;
@@ -101,6 +115,7 @@ async function onOffer(m) {
         c.live = true; c.before = frame;
         stopVideo(); send({ t: 'live', on: true }); status('');
         c.timer = setInterval(() => callStats(c), 2000);
+        watchDelay(c);
       }
       frame = { width: v.videoWidth, height: v.videoHeight, live: true };
       v.hidden = false; draw();
@@ -135,7 +150,7 @@ async function callStats(c) {
   const unpack = per('framesDecoded') ? per('totalDecodeTime') / per('framesDecoded') : 0;
   $('stats').textContent = `Just nu: ${Math.round(per('framesDecoded') / time)} bilder/s, `
     + `${(per('bytesReceived') * 8 / time / 1e6).toFixed(1).replace('.', ',')} Mbit/s, `
-    + `fördröjning ${Math.round((trip / 2 + wait + unpack) * 1000)} ms (videosamtal, ${now.frameWidth}×${now.frameHeight}, `
+    + `fördröjning ${Math.round(c.delay || (trip / 2 + wait + unpack) * 1000)} ms${soundText()} (videosamtal, ${now.frameWidth}×${now.frameHeight}, `
     + `datorn skickar ${c.sending ? c.sending.fps : '?'}/s`
     + `${c.sending ? { cpu: ', datorn hinner inte med', bandwidth: ', nätet bromsar' }[c.sending.limit] || '' : ''})`;
 }
@@ -231,8 +246,9 @@ function onInfo(m) {
   if (m.t === 'cursor') { cursor = m; followCursor(); draw(); }
   if (m.t === 'error') { status(m.text); setTimeout(() => status(''), 3000); }
   if (m.t === 'stats') {
+    pictures = m.delay;
     $('stats').textContent = m.fps
-      ? `Just nu: ${m.fps} bilder/s, ${String(m.mbit).replace('.', ',')} Mbit/s, fördröjning ${m.delay} ms${m.video ? '' : ' (enkel bild)'}`
+      ? `Just nu: ${m.fps} bilder/s, ${String(m.mbit).replace('.', ',')} Mbit/s, fördröjning ${m.delay} ms${soundText()}${m.video ? '' : ' (enkel bild)'}`
       : 'Just nu: bilden står still, inget skickas.';
   }
   if (m.t === 'state') {
@@ -501,14 +517,15 @@ function followCursor() {
 }
 
 // ---------- sound ----------
-const RATE = 48000, MAX_LAG = 0.25;
+const RATE = 48000;
 const STEPS = [7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97,
   107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963,
   1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484,
   7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767];
 const STEP_CHANGE = [-1, -1, -1, -1, 2, 4, 6, 8];
 let soundOn = false, soundSock = null, audio = null;
-let playAt = 0, lastNumber = 0, cushion = 0.1;
+let playAt = 0, playedTo = 0, lastNumber = 0;       // on the clock of `audio`, in seconds
+let clocks = [], quickest = Infinity, slowest = 0, soundDelay = 0;  // milliseconds
 
 function decodeSound(bytes, value, index) {
   // IMA ADPCM: 4 bits per sample.
@@ -525,36 +542,78 @@ function decodeSound(bytes, value, index) {
   }
   return out;
 }
-function playSound(data) {
-  const head = new DataView(data), number = head.getUint32(0, true), half = (data.byteLength - 12) / 2;
-  const buffer = audio.createBuffer(2, half * 2, RATE), length = half * 2 / RATE, now = audio.currentTime;
-  for (let c = 0; c < 2; c++) {
-    buffer.copyToChannel(decodeSound(new Uint8Array(data, 12 + c * half, half), head.getInt16(4 + c * 4, true), head.getUint8(6 + c * 4)), c);
+// Sound and picture take different ways here. Each piece of sound says when it was played on the computer, and we
+// play it as long after that as the picture is behind, or as soon as it can be done without gaps.
+function askClock(sock) { if (sock.readyState === 1) sock.send(String(performance.now())); }
+function onClock(m) {
+  // The quickest answer gives the best idea of the difference between the clocks.
+  const now = performance.now(), trip = now - m.asked;
+  clocks.push({ trip, ahead: m.clock - (now + m.asked) / 2 });
+  if (clocks.length > 12) clocks.shift();
+}
+function soundOutputDelay() { return (audio.outputLatency || audio.baseLatency || 0) * 1000; }
+function stretch(samples, length) {
+  if (samples.length === length) return samples;
+  const out = new Float32Array(length), step = (samples.length - 1) / (length - 1);
+  for (let i = 0; i < length; i++) {
+    const at = i * step, k = Math.min(samples.length - 2, Math.floor(at));
+    out[i] = samples[k] + (samples[k + 1] - samples[k]) * (at - k);
   }
+  return out;
+}
+function playSound(data) {
+  if (!clocks.length || audio.state !== 'running') return;
+  const head = new DataView(data), number = head.getUint32(0, true), half = (data.byteLength - 16) / 2;
+  const now = performance.now(), ahead = clocks.reduce((a, b) => (b.trip < a.trip ? b : a)).ahead;
+  let age = (now + ahead - head.getUint32(4, true)) % 2 ** 32;  // since it was played on the computer
+  if (age < -(2 ** 31)) age += 2 ** 32;
+  // The longest time it has taken lately, slowly forgotten. A short stop on the network can't hold it up for long.
+  quickest = Math.min(age, quickest + 0.05);
+  slowest = Math.min(Math.max(age, slowest - 0.4), quickest + 300);
+  const wanted = Math.max(pictureDelay(), slowest + 15 + soundOutputDelay());
+  const t = audio.currentTime + (wanted - age - soundOutputDelay()) / 1000;  // when to play it
   const missing = number - lastNumber - 1;  // silence on the computer, or dropped on the way
   lastNumber = number;
-  if (missing > 0 && missing < 100) playAt += missing * length;
-  if (playAt < now + 0.005 || missing < 0 || missing >= 100) {
-    // Ran dry. If the network was the reason, wait a little longer from now on.
-    if (missing === 0 && playAt) cushion = Math.min(0.3, cushion + 0.03);
-    playAt = now + cushion;
-  } else if (playAt > now + cushion + MAX_LAG) return;  // too far behind: skip ahead
+  let length = half * 2;
+  if (missing > 0 && missing < 100) playAt += missing * length / RATE;
+  const off = t - playAt;
+  if (playAt && missing >= 0 && missing <= 4 && off < -0.15) return;  // far behind: skip ahead
+  // After a silence, nobody hears that it is moved.
+  if (!playAt || missing < 0 || missing > 4 || playAt < audio.currentTime + 0.003 || Math.abs(off) > 0.15) {
+    if (t < audio.currentTime) return;  // too late for this one
+    playAt = Math.max(t, playedTo);
+  } else if (Math.abs(off) > 0.008) {
+    // Slightly slower or faster until it fits, too little to be heard.
+    length += Math.max(-12, Math.min(12, Math.round(off * RATE * 0.05)));
+  }
+  const buffer = audio.createBuffer(2, length, RATE);
+  for (let c = 0; c < 2; c++) {
+    buffer.copyToChannel(stretch(decodeSound(new Uint8Array(data, 16 + c * half, half), head.getInt16(8 + c * 4, true), head.getUint8(10 + c * 4)), length), c);
+  }
   const source = audio.createBufferSource();
   source.buffer = buffer;
   source.connect(audio.destination);
   source.start(playAt);
-  playAt += length;
+  soundDelay = (playAt - audio.currentTime) * 1000 + age + soundOutputDelay();
+  playAt += length / RATE;
+  playedTo = playAt;
 }
 function openSound() {
   closeSound();
-  playAt = 0;
+  playAt = 0; clocks = []; quickest = Infinity; slowest = 0;
   const sock = soundSock = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/sound`);
   sock.binaryType = 'arraybuffer';
   sock.onmessage = (e) => {
     if (sock !== soundSock) return;
     if (typeof e.data !== 'string') return playSound(e.data);
+    const m = JSON.parse(e.data);
+    if (m.t === 'clock') return onClock(m);
     setSound(false);
-    onInfo(JSON.parse(e.data));
+    onInfo(m);
+  };
+  sock.onopen = () => {
+    for (let i = 0; i < 5; i++) setTimeout(askClock, i * 150, sock);
+    const timer = setInterval(() => { if (sock === soundSock) askClock(sock); else clearInterval(timer); }, 5000);
   };
   sock.onclose = () => {
     if (sock !== soundSock) return;
