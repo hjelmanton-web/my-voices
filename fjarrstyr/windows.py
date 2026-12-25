@@ -154,6 +154,26 @@ def is_locked():
     return False
 
 
+def record_sound(rate, frames):
+    """Yields what the speakers play, as 16-bit stereo. Follows changes of the default speaker.
+
+    Always call this from the same thread: importing soundcard sets up COM for that thread."""
+    import numpy
+    import soundcard
+    while True:
+        speaker = soundcard.default_speaker()
+        loopback = soundcard.get_microphone(speaker.id, include_loopback=True)
+        with loopback.recorder(rate, channels=2, blocksize=frames * 5) as recorder:
+            check = time.monotonic() + 2
+            while True:
+                data = numpy.clip(recorder.record(frames), -1, 1)
+                yield (data * 32767).astype("<i2").tobytes()
+                if time.monotonic() > check:
+                    check = time.monotonic() + 2
+                    if soundcard.default_speaker().id != speaker.id:
+                        break
+
+
 def lock():
     user32.LockWorkStation()
 

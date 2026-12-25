@@ -1,5 +1,9 @@
+import audioop
 import json
+import math
+import struct
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -8,6 +12,11 @@ from aiohttp import WSServerHandshakeError
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import server
 from auth import MAX_FAILS, PAUSE_SECONDS, Auth
+
+
+def tone(start, frames, rate):
+    t = [2 * math.pi * 440 * (start + n) / rate for n in range(frames)]
+    return struct.pack(f"<{frames * 2}h", *(v for x in t for v in (int(20000 * math.sin(x)), int(5000 * math.sin(x)))))
 
 
 class FakeScreen:
@@ -29,6 +38,15 @@ class FakePC:
         self.calls = []
         self.locked = False
         self.at = 0, 0
+
+    def record_sound(self, rate, frames):
+        """A tone to the left, a quieter one to the right, then silence, then again."""
+        for i in range(10**6):
+            time.sleep(0.002)
+            if i % 40 < 30:
+                yield tone(i * frames, frames, rate)
+            else:
+                yield bytes(frames * 4)
 
     def is_locked(self):
         return self.locked
@@ -334,3 +352,58 @@ def test_game_keys_match():
     source = (Path(server.__file__).parent / "windows.py").read_text(encoding="utf-8")
     line = next(x for x in source.splitlines() if x.startswith("GAME_KEYS"))
     assert set(eval(line.split("=", 1)[1])) == server.GAME_KEYS
+
+
+async def open_sound(client):
+    return await client.ws_connect("/sound", headers=origin(client))
+
+
+async def test_sound_needs_pairing_and_the_right_page(client, auth):
+    with pytest.raises(WSServerHandshakeError) as e:
+        await open_sound(client)
+    assert e.value.status == 401
+    await do_pair(client, auth)
+    with pytest.raises(WSServerHandshakeError) as e:
+        await client.ws_connect("/sound", headers={"Origin": "http://evil.example"})
+    assert e.value.status == 403
+
+
+async def test_sound_can_be_decoded_and_silence_is_not_sent(client, auth):
+    await do_pair(client, auth)
+    ws = await open_sound(client)
+    messages = [await ws.receive_bytes(timeout=5) for _ in range(70)]
+    numbers = [struct.unpack_from("<I", m)[0] for m in messages]
+    assert all((n - 1) % 40 < 30 for n in numbers) and numbers == sorted(numbers)
+    m = messages[20]
+    assert len(m) == 12 + server.Sound.__init__.__globals__["FRAMES"]
+    start = (numbers[20] - 1) * 960
+    for channel, (offset, wanted) in enumerate(((4, 20000), (8, 5000))):
+        state = struct.unpack_from("<hB", m, offset)
+        pcm, _ = audioop.adpcm2lin(m[12 + channel * 480:12 + (channel + 1) * 480], 2, state)
+        original = audioop.tomono(tone(start, 960, 48000), 2, 1 - channel, channel)
+        assert audioop.max(original, 2) > wanted * 0.9
+        error = audioop.rms(audioop.add(pcm, audioop.mul(original, 2, -1), 2), 2)
+        assert error < audioop.rms(original, 2) * 0.1
+
+
+async def test_sound_capture_stops_when_nobody_listens(client, auth):
+    await do_pair(client, auth)
+    ws = await open_sound(client)
+    await ws.receive_bytes(timeout=5)
+    source = client.app[server.SOUND]
+    assert len(source.listeners) == 1
+    await ws.close()
+    await server.asyncio.sleep(0.1)
+    assert not source.listeners
+    ws = await open_sound(client)  # and starts again
+    assert await ws.receive_bytes(timeout=5)
+
+
+async def test_sound_failure_is_explained(client, auth, pc, monkeypatch):
+    def broken(rate, frames):
+        raise RuntimeError("no speaker")
+        yield
+    monkeypatch.setattr(client.app[server.SOUND], "record", broken)
+    await do_pair(client, auth)
+    ws = await open_sound(client)
+    assert (await ws.receive_json(timeout=5))["t"] == "error"

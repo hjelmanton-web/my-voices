@@ -46,6 +46,7 @@ function connect() {
     retry = 0;
     send({ t: 'quality', value: quality });
     if (monitor) send({ t: 'monitor', i: monitor });  // the screen used last time
+    if (soundOn) openSound();
   };
   sock.onmessage = async (e) => {
     if (typeof e.data === 'string') return onInfo(JSON.parse(e.data));
@@ -75,12 +76,12 @@ function onInfo(m) {
     }[m.problem] || '');
     if (m.monitors) { monitors = m.monitors; monitor = m.monitor; }
     $('swap').hidden = monitors < 2;
-    $('swap').textContent = `Byt skärm (${monitor + 1} av ${monitors})`;
+    $('swap').textContent = `Byt skärm ${monitor + 1}/${monitors}`;
   }
 }
 document.addEventListener('visibilitychange', () => {
   // Close when the app is in the background, so it uses no mobile data.
-  if (document.hidden) { clearTimeout(retryTimer); if (ws) { const s = ws; ws = null; s.close(); } }
+  if (document.hidden) { clearTimeout(retryTimer); closeSound(); if (ws) { const s = ws; ws = null; s.close(); } }
   else { retry = 0; start(); }
 });
 
@@ -325,6 +326,81 @@ function followCursor() {
   view.x += Math.max(0, mx - x) - Math.max(0, x - (w - mx));
   view.y += Math.max(0, my - y) - Math.max(0, y - (h - my));
 }
+
+// ---------- sound ----------
+const RATE = 48000, MAX_LAG = 0.25;
+const STEPS = [7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97,
+  107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963,
+  1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484,
+  7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767];
+const STEP_CHANGE = [-1, -1, -1, -1, 2, 4, 6, 8];
+let soundOn = false, soundSock = null, audio = null;
+let playAt = 0, lastNumber = 0, cushion = 0.1;
+
+function decodeSound(bytes, value, index) {
+  // IMA ADPCM: 4 bits per sample.
+  const out = new Float32Array(bytes.length * 2);
+  for (let i = 0; i < out.length; i++) {
+    const n = i & 1 ? bytes[i >> 1] & 15 : bytes[i >> 1] >> 4, step = STEPS[index];
+    let d = step >> 3;
+    if (n & 4) d += step;
+    if (n & 2) d += step >> 1;
+    if (n & 1) d += step >> 2;
+    value = Math.max(-32768, Math.min(32767, n & 8 ? value - d : value + d));
+    index = Math.max(0, Math.min(88, index + STEP_CHANGE[n & 7]));
+    out[i] = value / 32768;
+  }
+  return out;
+}
+function playSound(data) {
+  const head = new DataView(data), number = head.getUint32(0, true), half = (data.byteLength - 12) / 2;
+  const buffer = audio.createBuffer(2, half * 2, RATE), length = half * 2 / RATE, now = audio.currentTime;
+  for (let c = 0; c < 2; c++) {
+    buffer.copyToChannel(decodeSound(new Uint8Array(data, 12 + c * half, half), head.getInt16(4 + c * 4, true), head.getUint8(6 + c * 4)), c);
+  }
+  const missing = number - lastNumber - 1;  // silence on the computer, or dropped on the way
+  lastNumber = number;
+  if (missing > 0 && missing < 100) playAt += missing * length;
+  if (playAt < now + 0.005 || missing < 0 || missing >= 100) {
+    // Ran dry. If the network was the reason, wait a little longer from now on.
+    if (missing === 0 && playAt) cushion = Math.min(0.3, cushion + 0.03);
+    playAt = now + cushion;
+  } else if (playAt > now + cushion + MAX_LAG) return;  // too far behind: skip ahead
+  const source = audio.createBufferSource();
+  source.buffer = buffer;
+  source.connect(audio.destination);
+  source.start(playAt);
+  playAt += length;
+}
+function openSound() {
+  closeSound();
+  playAt = 0;
+  const sock = soundSock = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/sound`);
+  sock.binaryType = 'arraybuffer';
+  sock.onmessage = (e) => {
+    if (sock !== soundSock) return;
+    if (typeof e.data !== 'string') return playSound(e.data);
+    setSound(false);
+    onInfo(JSON.parse(e.data));
+  };
+  sock.onclose = () => {
+    if (sock !== soundSock) return;
+    soundSock = null;
+    // If the picture is also gone, connect() starts the sound again.
+    setTimeout(() => { if (soundOn && !soundSock && ws && ws.readyState === 1) openSound(); }, 2000);
+  };
+}
+function closeSound() { const s = soundSock; soundSock = null; if (s) s.close(); }
+function setSound(on) {
+  soundOn = on;
+  $('sound').setAttribute('aria-pressed', on);
+  if (!on) { closeSound(); if (audio) audio.suspend(); return; }
+  // Must happen in the tap itself, or the phone refuses to play.
+  if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: RATE });
+  audio.resume();
+  openSound();
+}
+$('sound').onclick = () => setSound(!soundOn);
 
 // ---------- keyboard and buttons ----------
 function fill(box, buttons) { box.textContent = ''; box.append(...buttons); }

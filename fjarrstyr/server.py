@@ -19,6 +19,7 @@ from pathlib import Path
 from aiohttp import WSMsgType, web
 
 from auth import Auth
+from sound import Sound
 
 HERE = Path(__file__).resolve().parent
 WEB = HERE / "web"
@@ -51,6 +52,7 @@ PC = web.AppKey("pc", object)
 CONFIG = web.AppKey("config", dict)
 HOSTS = web.AppKey("hosts", set)
 SESSIONS = web.AppKey("sessions", set)
+SOUND = web.AppKey("sound", Sound)
 
 
 def load_config(path):
@@ -118,11 +120,64 @@ async def pair(request):
     return response
 
 
-async def websocket(request):
+def check_socket(request):
     if not same_origin(request):
         raise web.HTTPForbidden()
     if not paired(request):
         raise web.HTTPUnauthorized()
+
+
+async def sound(request):
+    """Sound has its own connection, so that it doesn't wait behind the pictures."""
+    check_socket(request)
+    # Small buffers: on a slow network, old sound should be dropped and not pile up.
+    ws = web.WebSocketResponse(heartbeat=20, max_msg_size=1024, compress=False, writer_limit=4096)
+    await ws.prepare(request)
+    if request.transport:
+        request.transport.set_write_buffer_limits(high=8192)
+    loop, queue = asyncio.get_running_loop(), asyncio.Queue(10)
+
+    def put(message):
+        if queue.full():
+            queue.get_nowait()
+        queue.put_nowait(message)
+
+    def listener(message):
+        try:
+            loop.call_soon_threadsafe(put, message)
+        except RuntimeError:
+            pass  # the program is closing
+
+    async def send():
+        check = time.monotonic() + 5
+        while True:
+            message = await queue.get()
+            if message is None:
+                await ws.send_json({"t": "error", "text": "Datorn kunde inte skicka ljudet. Orsaken står i fönstret på datorn."})
+                await ws.close()
+                return
+            if time.monotonic() > check:
+                check = time.monotonic() + 5
+                if not paired(request):
+                    await ws.close(code=4401)
+                    return
+            await ws.send_bytes(message)
+
+    source = request.app[SOUND]
+    source.listen(listener)
+    sender = asyncio.create_task(send())
+    try:
+        async for _ in ws:
+            pass
+    finally:
+        source.leave(listener)
+        sender.cancel()
+        await asyncio.gather(sender, return_exceptions=True)
+    return ws
+
+
+async def websocket(request):
+    check_socket(request)
     ws = web.WebSocketResponse(heartbeat=20, max_msg_size=64 * 1024, compress=False)
     await ws.prepare(request)
     session = Session(request.app, ws, request.cookies.get(COOKIE))
@@ -410,11 +465,13 @@ def make_app(auth, pc, config, hosts=()):
     app[AUTH], app[PC], app[CONFIG] = auth, pc, config
     app[HOSTS] = {"127.0.0.1", "localhost", *hosts}
     app[SESSIONS] = set()
+    app[SOUND] = Sound(pc.record_sound)
     app.on_response_prepare.append(add_headers)
     app.router.add_get("/", index)
     app.router.add_get("/api/me", me)
     app.router.add_post("/api/pair", pair)
     app.router.add_get("/ws", websocket)
+    app.router.add_get("/sound", sound)
     app.router.add_static("/", WEB)
     return app
 
