@@ -13,11 +13,13 @@ import shutil
 import subprocess
 import sys
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from aiohttp import WSMsgType, web
 
+import video
 from auth import Auth
 from sound import Sound
 
@@ -25,12 +27,15 @@ HERE = Path(__file__).resolve().parent
 WEB = HERE / "web"
 COOKIE = "fjarrstyr"
 TAILNET = ipaddress.ip_network("100.64.0.0/10")
-QUALITY = {  # max width, JPEG quality, frames per second
-    "low": (960, 40, 4),
-    "mid": (1366, 55, 8),
-    "high": (1920, 75, 15),
+QUALITY = {  # max width, video bits per second, frames per second; the same for JPEG: width, quality, frames
+    "low": ((1024, 1_200_000, 20), (960, 40, 5)),
+    "mid": ((1280, 3_500_000, 30), (1366, 55, 10)),
+    "high": ((1792, 8_000_000, 30), (1920, 75, 15)),
 }
-MAX_IN_FLIGHT = 2  # frames sent but not yet drawn, keeps the delay short on slow networks
+MAX_IN_FLIGHT = 2  # JPEG pictures sent but not yet shown, keeps the delay short on slow networks
+MAX_DELAY = 0.25  # the same for video: pause when a frame has been on its way this long
+MIN_RATE = 0.25  # share of the video bit rate to go down to on a slow network
+SETTLE_FRAMES = 5  # video frames after the last change, for a sharp still picture
 MAX_TEXT = 5000
 STICK_SPEED = 0.8  # screen widths per second with the joystick at its edge
 STICK_SCROLL = 2400  # wheel units per second, one notch is 120
@@ -85,7 +90,7 @@ async def guard(request, handler):
 
 async def add_headers(request, response):
     response.headers["Content-Security-Policy"] = (
-        "default-src 'self'; img-src 'self' blob: data:; "
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' blob: data:; "
         f"connect-src 'self' ws://{request.host} wss://{request.host}; "
         "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -202,8 +207,11 @@ class Session:
         self.index = 0
         self.quality = "mid"
         self.viewing = True
-        self.in_flight = 0
+        self.sent = deque()  # when the frames that are on their way were sent
+        self.video = False
+        self.rate = 1.0
         self.force = True
+        self.delays = []
         self.held = set()
         self.cur = None
         self.stick = (0.0, 0.0, 0.0)
@@ -266,8 +274,13 @@ class Session:
     async def handle(self, m):
         t = m["t"]
         if t == "ack":
-            self.in_flight = max(0, self.in_flight - 1)
+            if self.sent:
+                self.delays.append(time.monotonic() - self.sent.popleft())
             self.wake.set()
+        elif t == "video":
+            self.video = bool(m["on"]) and video.av is not None
+            self.sent.clear()  # after a failure, the phone never answers the last frames
+            self.refresh()
         elif t == "move":
             self.move(m)
         elif t == "click":
@@ -325,7 +338,7 @@ class Session:
                     self.move({"x": 0.5, "y": 0.5})
         elif t == "view":
             self.viewing = bool(m["on"])
-            self.in_flight = 0
+            self.sent.clear()
             self.refresh()
         else:
             raise ValueError("unknown command")
@@ -390,13 +403,27 @@ class Session:
             self.cur = cur
             await self.ws.send_json(cur)
 
+    def congested(self):
+        if not self.video:
+            return len(self.sent) >= MAX_IN_FLIGHT
+        return bool(self.sent) and time.monotonic() - self.sent[0] > MAX_DELAY
+
     async def stream(self):
         # Windows screen capture must stay on one thread, so each session has its own.
-        pool = ThreadPoolExecutor(1)
+        # Compression has another, so that the next picture is taken meanwhile.
+        camera, packer = ThreadPoolExecutor(1), ThreadPoolExecutor(1)
         loop = asyncio.get_running_loop()
-        screen = await loop.run_in_executor(pool, self.pc.Screen)
-        state = None
+        screen = await loop.run_in_executor(camera, self.pc.Screen)
+
+        async def take(at):
+            await asyncio.sleep(max(0, at - time.monotonic()))
+            return await loop.run_in_executor(camera, self.capture, screen)
+
+        upcoming = state = encoder = last = None
+        settle, calm = 0, 0
+        due = time.monotonic()  # when to take the next picture
         next_check = time.monotonic() + 5
+        window, blocked, frames, size = time.monotonic(), 0.0, 0, 0
         try:
             while not self.ws.closed:
                 started = time.monotonic()
@@ -405,17 +432,40 @@ class Session:
                     if not self.app[AUTH].check(self.token):  # phone was forgotten on the PC
                         await self.ws.close(code=4401)
                         return
-                if not self.viewing or self.in_flight >= MAX_IN_FLIGHT:
+                if started - window >= 2:
+                    # Lower the bit rate when the network can't keep up, raise it again when calm.
+                    share = blocked / (started - window)
+                    calm = calm + 1 if share == 0 else 0
+                    if share > 0.3:
+                        self.rate = max(MIN_RATE, self.rate * 0.7)
+                    elif calm >= 4 and self.rate < 1:
+                        self.rate, calm = min(1.0, self.rate * 1.3), 0
+                    delay = sum(self.delays) / len(self.delays) if self.delays else 0
+                    await self.ws.send_json({
+                        "t": "stats", "fps": round(frames / (started - window)), "video": self.video,
+                        "mbit": round(size * 8 / (started - window) / 1e6, 1), "delay": round(delay * 1000)})
+                    window, blocked, frames, size = started, 0.0, 0, 0
+                    self.delays.clear()
+                if not self.viewing or self.congested():
                     self.wake.clear()
                     try:
                         await asyncio.wait_for(self.wake.wait(), 1)
                     except asyncio.TimeoutError:
                         pass
+                    if self.viewing:
+                        blocked += time.monotonic() - started
+                    if upcoming:  # too old by now
+                        await upcoming
+                        upcoming = None
                     continue
-                width, quality, fps = QUALITY[self.quality]
+
+                width, rate, fps = QUALITY[self.quality][0 if self.video else 1]
                 force, self.force = self.force, False
-                problem, monitors, index, frame = await loop.run_in_executor(
-                    pool, self.capture, screen, width, quality, force)
+                if force and upcoming:
+                    await upcoming
+                    upcoming = None
+                problem, monitors, index, shot = await (upcoming or take(0))
+                upcoming = None
                 self.monitors = monitors
                 new_state = {"t": "state", "problem": problem, "monitors": len(monitors), "monitor": index}
                 if new_state != state:
@@ -425,30 +475,47 @@ class Session:
                     self.force = True
                     await asyncio.sleep(1)
                     continue
+                due = max(due + 1 / fps, time.monotonic())
+                upcoming = asyncio.create_task(take(due))
                 await self.send_cursor(monitors[index])
-                if frame is not None:
-                    self.in_flight += 1
-                    await self.ws.send_bytes(frame)
-                await asyncio.sleep(max(0.005, 1 / fps - (time.monotonic() - started)))
+                if force or shot != last:
+                    last, settle = shot, SETTLE_FRAMES if self.video else 1
+                if not settle:
+                    continue
+                settle -= 1
+                if self.video:
+                    key = (*shot[:2], width, int(rate * self.rate), fps)
+                    if encoder is None or encoder.key != key:
+                        encoder = await loop.run_in_executor(packer, video.Encoder, *key)
+                    data = await loop.run_in_executor(packer, encoder.encode, shot[2])
+                else:
+                    encoder = None
+                    data = await loop.run_in_executor(packer, video.jpeg, shot[2], *shot[:2], width, rate)
+                self.sent.append(time.monotonic())
+                frames, size = frames + 1, size + len(data)
+                await self.ws.send_bytes(data)
         except ConnectionError:
             pass
         except Exception as e:
-            print("Skärmvisningen stannade:", repr(e))
+            print("Skärmvisningen stannade:", repr(e), flush=True)
             await self.ws.close()
         finally:
-            await loop.run_in_executor(pool, screen.close)
-            pool.shutdown(wait=False)
+            if upcoming:
+                upcoming.cancel()
+            camera.submit(screen.close)
+            camera.shutdown(wait=False)
+            packer.shutdown(wait=False)
 
-    def capture(self, screen, width, quality, force):
-        """(problem, monitors, monitor index, JPEG or None)"""
+    def capture(self, screen):
+        """(problem, monitors, monitor index, picture or None)"""
         if self.pc.is_locked():
             return "locked", self.monitors, self.index, None
         try:
             monitors = screen.monitors()
             index = min(self.index, len(monitors) - 1)
-            frame = screen.grab(monitors[index], width, quality, force)
+            shot = screen.shot(monitors[index])
             self.last_error = None
-            return None, monitors, index, frame
+            return None, monitors, index, shot
         except Exception as e:
             # Happens briefly when screens change; keep trying, but say so if it is new.
             if repr(e) != self.last_error:

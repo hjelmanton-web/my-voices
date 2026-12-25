@@ -4,3 +4,4 @@ pillow==13.0.0
 soundcard==0.4.6
 numpy>=2,<3
 audioop-lts>=0.2.1; python_version >= "3.13"
+av>=14

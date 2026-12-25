@@ -24,8 +24,12 @@ class FakeScreen:
         return [{"left": 0, "top": 0, "width": 1001, "height": 501},
                 {"left": -1001, "top": 0, "width": 1001, "height": 501}]
 
-    def grab(self, monitor, width, quality, force):
-        return b"jpeg" if force else None
+    changing = False
+    count = 0
+
+    def shot(self, monitor):
+        FakeScreen.count += self.changing
+        return 160, 90, bytes([FakeScreen.count % 256, 90, 160, 255]) * (160 * 90)
 
     def close(self):
         pass
@@ -87,19 +91,23 @@ async def do_pair(client, auth):
     return r
 
 
+async def picture(ws):
+    while (msg := await ws.receive(timeout=5)).type != server.WSMsgType.BINARY:
+        assert msg.type == server.WSMsgType.TEXT
+    return msg.data
+
+
 async def open_ws(client):
     """Connect and wait until the screen is known."""
     ws = await client.ws_connect("/ws", headers=origin(client))
-    while (await ws.receive()).data != b"jpeg":
-        pass
+    await picture(ws)
     return ws
 
 
 async def settle(ws):
     """Commands are handled in order, so a new picture means the earlier ones are done."""
     await ws.send_json({"t": "view", "on": True})
-    while (await ws.receive()).data != b"jpeg":
-        pass
+    await picture(ws)
 
 
 def test_code_works_once_and_tokens_are_hashed(auth):
@@ -256,14 +264,13 @@ async def test_locked_screen_is_reported(client, auth, pc):
 async def test_capture_failure_is_not_called_locked_and_recovers(client, auth, monkeypatch):
     def broken(*a):
         raise OSError("BitBlt")
-    monkeypatch.setattr(FakeScreen, "grab", broken)
+    monkeypatch.setattr(FakeScreen, "shot", broken)
     await do_pair(client, auth)
     ws = await client.ws_connect("/ws", headers=origin(client))
     assert (await ws.receive_json())["problem"] == "capture"
     monkeypatch.undo()
     assert (await ws.receive_json(timeout=5))["problem"] is None
-    while (await ws.receive(timeout=5)).data != b"jpeg":
-        pass
+    await picture(ws)
 
 
 async def test_forgotten_phone_is_disconnected(client, auth):
@@ -407,3 +414,63 @@ async def test_sound_failure_is_explained(client, auth, pc, monkeypatch):
     await do_pair(client, auth)
     ws = await open_sound(client)
     assert (await ws.receive_json(timeout=5))["t"] == "error"
+
+
+async def test_jpeg_until_the_phone_asks_for_video(client, auth):
+    await do_pair(client, auth)
+    ws = await client.ws_connect("/ws", headers=origin(client))
+    assert (await picture(ws))[:2] == b"\xff\xd8"
+    await ws.send_json({"t": "ack"})
+    await ws.send_json({"t": "video", "on": True})
+    decoder = server.video.av.CodecContext.create("h264", "r")
+    data = await picture(ws)
+    assert data[:3] in (b"\0\0\0", b"\0\0\1")
+    frame = decoder.decode(server.video.av.Packet(data)) + decoder.decode(None)
+    pixel = frame[0].to_ndarray(format="bgr24")[40, 80]
+    assert (frame[0].width, frame[0].height) == (160, 96) and abs(pixel.astype(int) - (0, 90, 160)).max() < 8
+
+
+async def test_still_video_goes_quiet_and_unanswered_video_pauses(client, auth, monkeypatch):
+    await do_pair(client, auth)
+    ws = await client.ws_connect("/ws", headers=origin(client))
+    await ws.send_json({"t": "video", "on": True})
+
+    async def count(seconds, ack):
+        end, n = time.monotonic() + seconds, 0
+        while (left := end - time.monotonic()) > 0:
+            try:
+                msg = await ws.receive(timeout=left)
+            except (server.asyncio.TimeoutError, TimeoutError):
+                break
+            if msg.type == server.WSMsgType.BINARY:
+                n += 1
+                if ack:
+                    await ws.send_json({"t": "ack"})
+        return n
+    await count(0.7, True)
+    assert await count(0.5, True) == 0  # nothing changes, nothing is sent
+    monkeypatch.setattr(FakeScreen, "changing", True)
+    assert 20 <= await count(1, True) <= 33  # an even 30 per second
+    assert 3 <= await count(1.5, False) <= 14  # stops soon when the phone does not keep up
+
+
+async def test_pictures_go_on_after_video_fails(client, auth, monkeypatch):
+    monkeypatch.setattr(FakeScreen, "changing", True)
+    await do_pair(client, auth)
+    ws = await client.ws_connect("/ws", headers=origin(client))
+    await ws.send_json({"t": "video", "on": True})
+    for _ in range(6):
+        await picture(ws)  # never answered
+    await ws.send_json({"t": "video", "on": False})
+    got = 0
+    while got < 8:
+        data = await picture(ws)
+        if data[:2] == b"\xff\xd8":
+            got += 1
+            await ws.send_json({"t": "ack"})
+
+
+def test_video_size_is_whole_blocks():
+    assert server.video.size_for(1920, 1080, 1280) == (1280, 720)
+    assert server.video.size_for(1366, 768, 1792) == (1360, 768)
+    assert server.video.size_for(1080, 1920, 1280) == (1072, 1904)

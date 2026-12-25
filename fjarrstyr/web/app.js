@@ -41,15 +41,18 @@ function again() {
 function connect() {
   status('Ansluter…');
   const sock = ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
-  sock.binaryType = 'blob';
+  sock.binaryType = 'arraybuffer';
+  stopVideo();
   sock.onopen = () => {
     retry = 0;
+    if (canVideo()) send({ t: 'video', on: true });
     send({ t: 'quality', value: quality });
     if (monitor) send({ t: 'monitor', i: monitor });  // the screen used last time
     if (soundOn) openSound();
   };
   sock.onmessage = async (e) => {
     if (typeof e.data === 'string') return onInfo(JSON.parse(e.data));
+    if (isVideo(e.data)) return decodeVideo(sock, e.data);
     try {
       const next = await decode(e.data);
       if (frame && frame.close) frame.close();
@@ -58,8 +61,82 @@ function connect() {
   };
   sock.onclose = () => { if (sock === ws) { ws = null; if (!document.hidden) again(); } };
 }
-function decode(blob) {
-  if (window.createImageBitmap) return createImageBitmap(new Blob([blob], { type: 'image/jpeg' }));
+// ---------- video ----------
+let worker = null, noVideo = false, gl = null, picture = null;
+function canVideo() { return !noVideo && !!window.Worker && !!window.WebAssembly && !!startGl(); }
+function isVideo(data) { const b = new Uint8Array(data, 0, 3); return b[0] === 0 && b[1] === 0; }  // JPEG starts with FF D8
+function stopVideo() { if (worker) worker.terminate(); worker = null; picture = null; }
+function decodeVideo(sock, data) {
+  if (noVideo) return send({ t: 'ack' });  // was already on its way when video was turned off
+  if (!worker) {
+    const mine = worker = new Worker('video-worker.js');
+    const failed = () => {
+      // Go back to plain pictures, which every phone can show.
+      if (mine !== worker) return;
+      noVideo = true; stopVideo(); send({ t: 'video', on: false });
+    };
+    mine.onerror = failed;
+    mine.onmessage = (e) => {
+      if (mine !== worker) return;
+      if (sock === ws) send({ t: 'ack' });
+      if (e.data.failed) return failed();
+      picture = e.data; status(''); draw();
+    };
+  }
+  worker.postMessage(data, [data]);
+}
+function startGl() {
+  if (gl && !gl.isContextLost()) return gl;
+  const c = document.createElement('canvas');
+  gl = c.getContext('webgl', { alpha: false, antialias: false, depth: false, preserveDrawingBuffer: true });
+  if (!gl) return null;
+  const shader = (type, code) => { const s = gl.createShader(type); gl.shaderSource(s, code); gl.compileShader(s); return s; };
+  const p = gl.createProgram();
+  gl.attachShader(p, shader(gl.VERTEX_SHADER,
+    'attribute vec2 a; varying vec2 v; void main() { v = vec2(a.x, 1.0 - a.y); gl_Position = vec4(a * 2.0 - 1.0, 0, 1); }'));
+  gl.attachShader(p, shader(gl.FRAGMENT_SHADER, `precision mediump float; varying vec2 v; uniform sampler2D Y, U, V;
+    void main() {
+      float y = 1.1644 * (texture2D(Y, v).r - 0.0627), u = texture2D(U, v).r - 0.502, w = texture2D(V, v).r - 0.502;
+      gl_FragColor = vec4(y + 1.596 * w, y - 0.3918 * u - 0.813 * w, y + 2.0172 * u, 1);
+    }`));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) { gl = null; return null; }
+  gl.useProgram(p);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(gl.getAttribLocation(p, 'a'), 2, gl.FLOAT, false, 0, 0);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  ['Y', 'U', 'V'].forEach((name, i) => {
+    gl.activeTexture(gl.TEXTURE0 + i);
+    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.uniform1i(gl.getUniformLocation(p, name), i);
+  });
+  return gl;
+}
+function showPicture() {
+  // Turns the newest decoded picture into the frame that paint() draws.
+  const { width: w, height: h, picture: data } = picture;
+  picture = null;
+  if (!startGl()) return;
+  const c = gl.canvas, n = w * h;
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; gl.viewport(0, 0, w, h); }
+  [[w, h, 0], [w / 2, h / 2, n], [w / 2, h / 2, n * 5 / 4]].forEach(([pw, ph, at], i) => {
+    gl.activeTexture(gl.TEXTURE0 + i);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, pw, ph, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, data.subarray(at, at + pw * ph));
+  });
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  if (frame && frame.close) frame.close();
+  frame = c;
+}
+
+function decode(data) {
+  const blob = new Blob([data], { type: 'image/jpeg' });
+  if (window.createImageBitmap) return createImageBitmap(blob);
   return new Promise((ok, fail) => {
     const img = new Image(), url = URL.createObjectURL(blob);
     img.onload = () => { URL.revokeObjectURL(url); ok(img); };
@@ -69,6 +146,11 @@ function decode(blob) {
 function onInfo(m) {
   if (m.t === 'cursor') { cursor = m; followCursor(); draw(); }
   if (m.t === 'error') { status(m.text); setTimeout(() => status(''), 3000); }
+  if (m.t === 'stats') {
+    $('stats').textContent = m.fps
+      ? `Just nu: ${m.fps} bilder/s, ${String(m.mbit).replace('.', ',')} Mbit/s, fördröjning ${m.delay} ms${m.video ? '' : ' (enkel bild)'}`
+      : 'Just nu: bilden står still, inget skickas.';
+  }
   if (m.t === 'state') {
     status({
       locked: 'Datorn är låst eller visar en säkerhetsfråga. Det går inte att styra härifrån, den måste låsas upp på plats.',
@@ -101,6 +183,7 @@ let queued = false;
 function draw() { if (!queued) { queued = true; requestAnimationFrame(paint); } }
 function paint() {
   queued = false;
+  if (picture) showPicture();
   const dpr = window.devicePixelRatio || 1;
   const w = Math.round(canvas.clientWidth * dpr), h = Math.round(canvas.clientHeight * dpr);
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }

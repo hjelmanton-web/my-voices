@@ -1,12 +1,10 @@
 """Everything that touches Windows: mouse, keyboard, screen capture, power."""
 import ctypes
-import io
 import os
 import time
 from ctypes import wintypes
 
 import mss
-from PIL import Image
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -63,6 +61,8 @@ EXTENDED_KEYS = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2E, 0x5B,
 
 
 def init():
+    # Lets short waits be short; the default step of 16 ms makes video uneven.
+    ctypes.WinDLL("winmm").timeBeginPeriod(1)
     # Without this, coordinates are wrong on screens with 125 %/150 % scaling.
     try:
         user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
@@ -198,7 +198,6 @@ class Screen:
     def __init__(self):
         self.sct = None
         self.layout = None
-        self.last = None
 
     def _layout(self):
         return tuple(user32.GetSystemMetrics(i) for i in (76, 77, 78, 79, 80))
@@ -211,27 +210,15 @@ class Screen:
             self.layout = layout
         return [{k: m[k] for k in ("left", "top", "width", "height")} for m in self.sct.monitors[1:]]
 
-    def grab(self, monitor, max_width, quality, force):
-        """JPEG bytes, or None when nothing has changed since the last frame."""
+    def shot(self, monitor):
+        """(width, height, pixels as BGRA bytes)"""
         shot = self.sct.grab(monitor)
-        raw = bytes(shot.bgra)
-        key = (shot.size, max_width, quality)
-        if not force and self.last == (key, raw):
-            return None
-        self.last = (key, raw)
-        img = Image.frombytes("RGB", shot.size, raw, "raw", "BGRX")
-        if img.width > max_width:
-            img = img.resize((max_width, round(img.height * max_width / img.width)),
-                             Image.Resampling.BILINEAR, reducing_gap=1.5)
-        out = io.BytesIO()
-        img.save(out, "JPEG", quality=quality)
-        return out.getvalue()
+        return shot.width, shot.height, bytes(shot.raw)
 
     def close(self):
         if self.sct:
             self.sct.close()
         self.sct = None
-        self.last = None
 
 
 def click(name, count=1):
