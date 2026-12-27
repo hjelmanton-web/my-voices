@@ -36,6 +36,7 @@
       <button id="game" aria-pressed="false" hidden>WASD</button>
       <button id="sound" aria-pressed="false">Ljud</button>
       <button id="talk">Röst</button>
+      <button id="mic" aria-pressed="false" aria-label="Mikrofon" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM6 11a6 6 0 0 0 12 0M12 17v4M9 21h6"/></svg></button>
       <button id="esc" data-hold="esc" hidden>Esc</button>
       <button id="fit" hidden>Visa hela</button>
     </div>
@@ -155,6 +156,7 @@
         <button data-tongue="sv-SE">Jag talar svenska</button>
         <button data-tongue="en-US">I speak English</button>
       </div>
+      <button id="pin" hidden>Lägg Röst på hemskärmen</button>
       <h2>Egna fraser</h2>
       <div id="phrases"></div>
       <form id="phraseForm">
@@ -165,6 +167,18 @@
         <button class="primary">Spara frasen</button>
       </form>
       <p id="phraseNote" role="status"></p>
+      <div id="micHelp" hidden>
+        <h2>Prata genom mobilen</h2>
+        <p>Tryck på <b>mikrofonen</b> uppe på bilden så hörs du genom mobilen, till exempel i Discord. Slå på den <b>innan</b> du ringer, och
+          använd helst hörlurar. Datorn behöver gratisprogrammet VB-CABLE. Det här görs en gång, vid datorn:</p>
+        <ol>
+          <li>Hämta VB-CABLE och packa upp filen.</li>
+          <li>Högerklicka på VBCABLE_Setup_x64, välj <b>Kör som administratör</b> och sedan <b>Install Driver</b>.</li>
+          <li>Starta om datorn. Hörs inget ljud: välj dina vanliga högtalare i Windows ljudinställningar.</li>
+          <li>I Discord, under Röst och video, ska inmatningsenheten vara <b>Default</b>.</li>
+        </ol>
+        <button id="cable">Öppna VB-CABLE på datorn</button>
+      </div>
       <h2>Version</h2>
       <p id="version"></p>
       <button id="update">Sök efter ny version</button>

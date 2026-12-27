@@ -25,7 +25,7 @@ async function start() {
   // Without a limit, a computer that is off leaves the app waiting for minutes.
   const limit = new AbortController(), timer = setTimeout(() => limit.abort(), 8000);
   try { res = await fetch('/api/me', { signal: limit.signal }); } catch { return again(); } finally { clearTimeout(timer); }
-  if (res.status === 401) { localStorage.removeItem('paired'); $('app').hidden = true; $('pair').hidden = false; return; }
+  if (res.status === 401) { localStorage.removeItem('paired'); $('app').hidden = true; $('pair').hidden = false; toSay = null; return; }
   if (!res.ok) return again();
   if (ws) return;
   const me = await res.json();
@@ -55,7 +55,9 @@ function connect() {
     if (monitor) send({ t: 'monitor', i: monitor });  // the screen used last time
     if (canCall()) send({ t: 'call', on: true });
     if (soundOn) openSound();
-    if (toSay) { send(toSay); toSay = null; }
+    // Not if it took long: nobody expects an old command to happen.
+    if (toSay && Date.now() - toSay.at < 20000) send(toSay.m);
+    toSay = null;
   };
   sock.onmessage = async (e) => {
     if (typeof e.data === 'string') return onInfo(JSON.parse(e.data));
@@ -256,6 +258,7 @@ function onInfo(m) {
   if (m.t === 'update') onUpdate(m);
   if (m.t === 'said') onSaid(m);
   if (m.t === 'phrases') onPhrases(m);
+  if (m.t === 'mic') onMic(m);
   if (m.t === 'offer') onOffer(m);
   if (m.t === 'candidate') onCandidate(m);
   if (m.t === 'call_ended') { stopCall(); draw(); askForCall(2000); }
@@ -276,7 +279,7 @@ function onInfo(m) {
     }[m.problem] || '');
     if (m.monitors) { monitors = m.monitors; monitor = m.monitor; }
     $('swap').hidden = monitors < 2;
-    $('swap').textContent = `Byt skärm ${monitor + 1}/${monitors}`;
+    $('swap').textContent = `Skärm ${monitor + 1}/${monitors}`;
   }
 }
 document.addEventListener('visibilitychange', () => {
@@ -724,7 +727,7 @@ function hideVoice() { clearTimeout(voiceTimer); $('voice').hidden = true; asked
 function say(texts, sure) {
   const m = { t: 'say', texts, sure };
   showVoice(`”${texts[0]}”`);
-  if (!send(m)) toSay = m;  // the connection comes back in a moment
+  if (!send(m)) toSay = { m, at: Date.now() };  // the connection comes back in a moment
 }
 function typeInstead(why) { showVoice(why, { form: true }); }
 let hears = false;
@@ -737,11 +740,15 @@ $('talk').onclick = () => {
       ? `Den här appen är för gammal för att lyssna. Öppna ${location.host}/app i Chrome i mobilen och installera den nya, så räcker det att prata. Tills dess kan du skriva här:`
       : 'Skriv ett kommando, eller tryck på mikrofonen på tangentbordet.');
   }
+  onListening();
+  window.FjarrstyrVoice.listen(tongue);
+};
+// Also called by the Android app, when it was opened with the button on the home screen.
+function onListening() {
   if (audio) audio.suspend();  // or the phone hears the computer instead
   hears = true; $('talk').setAttribute('aria-pressed', 'true');
   showVoice('Lyssnar… Säg vad datorn ska göra.');
-  window.FjarrstyrVoice.listen(tongue);
-};
+}
 // Called by the Android app: what it has heard so far.
 function onHearing(text) { if (hears && text) showVoice(`Lyssnar… ”${text}”`); }
 // Called by the Android app: what it may have been, the best guess first. Null if the phone can't listen.
@@ -768,7 +775,32 @@ $('yes').onclick = () => { if (asked) say(asked, true); };
 $('no').onclick = hideVoice;
 canvas.addEventListener('pointerdown', () => { if (!asked && !hears) hideVoice(); });
 
+// ---------- the phone as the computer's microphone ----------
+const inApp = window.FjarrstyrVoice, micOn = () => $('mic').getAttribute('aria-pressed') === 'true';
+$('mic').hidden = $('micHelp').hidden = !inApp;
+$('pin').hidden = !inApp || !inApp.pin;
+$('pin').onclick = () => inApp.pin();
+$('cable').onclick = () => send({ t: 'mic', get: true });
+$('mic').onclick = () => {
+  if (micOn()) return inApp.talk(false);
+  if (!inApp.talk) return showVoice(`Mikrofonen kräver den nya mobilappen. Öppna ${location.host}/app i Chrome i mobilen och installera den.`, { stay: 12000 });
+  showVoice('Kopplar på mikrofonen…', { stay: 8000 });
+  if (!soundOn) setSound(true);  // to hear the answer; must happen in the tap itself
+  send({ t: 'mic' });
+};
+function onMic(m) {
+  if (m.state === 'ready') return inApp && inApp.talk && inApp.talk(true);
+  if (m.state === 'live' && micOn()) showVoice(m.note || 'Mikrofonen är på. Datorn hör dig genom mobilen.', { stay: m.note ? 12000 : 4000 });
+  if (m.state === 'failed') { if (micOn()) inApp.talk(false); showVoice(m.note, { stay: 12000 }); }
+}
+// Called by the Android app when the microphone was turned on or off, with the reason if it wasn't the user.
+function onTalk(on, why) {
+  $('mic').setAttribute('aria-pressed', on);
+  if (why) showVoice(why, { stay: 8000 }); else if (!on) showVoice('Mikrofonen är av.', { stay: 2000 });
+}
+
 function showTongue() {
+  if (inApp && inApp.language) inApp.language(tongue);
   document.querySelectorAll('[data-tongue]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.tongue === tongue));
 }
 document.querySelectorAll('[data-tongue]').forEach((b) => b.onclick = () => {

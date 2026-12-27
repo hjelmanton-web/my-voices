@@ -8,7 +8,10 @@ import android.content.ClipData;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.pm.ShortcutInfo;
+import android.content.pm.ShortcutManager;
 import android.graphics.Color;
+import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Build;
@@ -48,7 +51,11 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.net.MalformedURLException;
+import java.net.URL;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Locale;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -75,10 +82,14 @@ public class MainActivity extends Activity {
     private boolean loading;
     private ValueCallback<Uri[]> picking;  // the page waits for files from the phone
     private String waitingDownload;
-    private static final int PICK = 1, STORAGE = 2, SPEAK = 3, MICROPHONE = 4;
+    private static final int PICK = 1, STORAGE = 2, SPEAK = 3, MICROPHONE = 4, TALK = 5;
     private boolean listening;
     private String speechLanguage;
     private SpeechRecognizer recognizer;  // while it listens inside the app
+    private boolean listenSoon;  // opened with the Röst button on the home screen
+    private boolean ready;  // the page has loaded, so it can be told things
+    private String unheard;  // what was said before that
+    private Talker talker;  // while the phone is the PC's microphone
 
     @Override
     protected void onCreate(Bundle state) {
@@ -92,6 +103,11 @@ public class MainActivity extends Activity {
         root.addView(setup);
         setContentView(root);
         web.setVisibility(View.GONE);
+        if (state == null) wasOpenedToListen(getIntent());
+        try {
+            getSystemService(ShortcutManager.class).setDynamicShortcuts(Collections.singletonList(voiceShortcut()));
+        } catch (RuntimeException e) {  // only an extra way in
+        }
         String saved = prefs.getString("address", null);
         if (saved != null) {
             input.setText(saved);
@@ -206,6 +222,7 @@ public class MainActivity extends Activity {
 
     private void load(String address) {
         loading = true;
+        ready = false;
         connect.setEnabled(false);
         message.setText("Ansluter till datorn…");
         handler.removeCallbacks(timeout);
@@ -225,7 +242,10 @@ public class MainActivity extends Activity {
     }
 
     private void showSetup(String text) {
-        loading = false;
+        loading = ready = listening = false;
+        unheard = null;
+        stopRecognizer();
+        stopTalking();
         handler.removeCallbacks(timeout);
         web.stopLoading();
         web.loadUrl("about:blank");  // closes the connection to the PC
@@ -249,7 +269,7 @@ public class MainActivity extends Activity {
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
         s.setTextZoom(100);
-        s.setUserAgentString(s.getUserAgentString() + " FjarrstyrApp/4");  // tells the page that files work
+        s.setUserAgentString(s.getUserAgentString() + " FjarrstyrApp/5");  // tells the page that files work
         w.setWebChromeClient(new WebChromeClient() {  // also needed for confirm()
             @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> done, FileChooserParams p) {
                 if (picking != null) picking.onReceiveValue(null);
@@ -279,6 +299,13 @@ public class MainActivity extends Activity {
             }
             @Override public void onPageCommitVisible(WebView v, String url) {
                 if (!"about:blank".equals(url)) showPage();
+            }
+            @Override public void onPageFinished(WebView v, String url) {
+                if (ready || "about:blank".equals(url) || setup.getVisibility() == View.VISIBLE && !loading) return;
+                ready = true;
+                if (listening) tell("window.onListening && onListening()");
+                if (unheard != null) tell("onHeard(" + unheard + ")");
+                unheard = null;
             }
             @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
                 if (r.isForMainFrame()) failed();
@@ -310,11 +337,103 @@ public class MainActivity extends Activity {
                 @Override public void run() { if (recognizer != null) recognizer.stopListening(); }
             });
         }
+
+        /** The language to listen for next time the Röst button on the home screen is used. */
+        @JavascriptInterface public void language(String language) {
+            prefs.edit().putString("language", language).apply();
+        }
+
+        /** Put a Röst button on the home screen. */
+        @JavascriptInterface public void pin() {
+            handler.post(new Runnable() {
+                @Override public void run() { pinVoice(); }
+            });
+        }
+
+        /** Be the PC's microphone, or no longer. */
+        @JavascriptInterface public void talk(final boolean on) {
+            handler.post(new Runnable() {
+                @Override public void run() { if (on) startTalking(); else stopTalking(); }
+            });
+        }
+    }
+
+    /** Runs this in the page. */
+    private void tell(String script) {
+        web.evaluateJavascript(script, null);
+    }
+
+    /** The Röst button for the home screen. It opens the app and listens at once. */
+    private ShortcutInfo voiceShortcut() {
+        Intent open = new Intent(Intent.ACTION_VIEW).setClassName(this, "se.fjarrstyr.app.Listen");
+        return new ShortcutInfo.Builder(this, "voice").setShortLabel("Röst").setLongLabel("Säg ett kommando")
+                .setIcon(Icon.createWithResource(this, R.mipmap.voice)).setIntent(open).build();
+    }
+
+    private void pinVoice() {
+        try {
+            ShortcutManager shortcuts = getSystemService(ShortcutManager.class);
+            if (shortcuts.isRequestPinShortcutSupported() && shortcuts.requestPinShortcut(voiceShortcut(), null)) return;
+        } catch (RuntimeException e) {  // some phones forbid it
+        }
+        Toast.makeText(this, "Mobilen tillåter det inte härifrån. Håll in Fjärrstyr-ikonen på hemskärmen och dra ut Röst.",
+                Toast.LENGTH_LONG).show();
+    }
+
+    private void wasOpenedToListen(Intent intent) {
+        boolean again = (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0;
+        if (again || intent.getComponent() == null || !intent.getComponent().getClassName().endsWith(".Listen")) return;
+        listenSoon = prefs.getString("address", null) != null;
+    }
+
+    private void listenNow() {
+        listenSoon = false;
+        if (listening) return;
+        // Without a page there is nobody to tell, so get one while the user talks.
+        if (!ready && !loading) load(prefs.getString("address", ""));
+        String usual = Locale.getDefault().getLanguage().equals("sv") ? "sv-SE" : "en-US";
+        startListening(prefs.getString("language", usual));
+        if (!ready) message.setText("Lyssnar… Säg vad datorn ska göra.");
+        else tell("window.onListening && onListening()");
+    }
+
+    private void startTalking() {
+        if (talker != null) return;
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, TALK);
+            return;
+        }
+        String address = prefs.getString("address", "");
+        final Talker[] mine = {null};
+        try {
+            talker = mine[0] = new Talker(new URL(address), CookieManager.getInstance().getCookie(address), new Talker.Listener() {
+                @Override public void started() { report(true, null); }
+                @Override public void ended(String why) { report(false, why); }
+                private void report(final boolean on, final String why) {
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            if (talker != mine[0]) return;
+                            if (!on) talker = null;
+                            tell("onTalk(" + on + "," + (why == null ? "null" : JSONObject.quote(why)) + ")");
+                        }
+                    });
+                }
+            });
+        } catch (MalformedURLException e) {
+            return;
+        }
+        talker.pause(listening);
+        talker.start();
+    }
+
+    private void stopTalking() {
+        if (talker != null) talker.finish();
     }
 
     private void startListening(String language) {
         if (listening) return;
         listening = true;
+        if (talker != null) talker.pause(true);  // commands are not for the one you talk to
         speechLanguage = language;
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             listenInWindow();
@@ -344,7 +463,11 @@ public class MainActivity extends Activity {
     }
 
     private class Listener implements RecognitionListener {
-        @Override public void onReadyForSpeech(Bundle b) { hearing(""); }
+        @Override public void onReadyForSpeech(Bundle b) {
+            handler.removeCallbacks(tooLong);  // the time it took to get ready doesn't count
+            if (recognizer != null) handler.postDelayed(tooLong, LISTEN_MS);
+            hearing("");
+        }
         @Override public void onPartialResults(Bundle b) {
             ArrayList<String> texts = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
             if (texts != null && !texts.isEmpty()) hearing(texts.get(0));
@@ -372,9 +495,9 @@ public class MainActivity extends Activity {
 
     /** What it has heard so far. */
     private void hearing(String text) {
-        if (recognizer != null) {
-            web.evaluateJavascript("window.onHearing && onHearing(" + JSONObject.quote(text) + ")", null);
-        }
+        if (recognizer == null) return;
+        if (ready) tell("window.onHearing && onHearing(" + JSONObject.quote(text) + ")");
+        else if (!text.isEmpty()) message.setText("Lyssnar… ”" + text + "”");
     }
 
     private Intent speechIntent() {
@@ -397,9 +520,16 @@ public class MainActivity extends Activity {
     }
 
     private void heard(String texts) {
-        listening = false;
         stopRecognizer();
-        web.evaluateJavascript("onHeard(" + texts + ")", null);
+        if (!listening) return;  // it was called off
+        listening = false;
+        if (talker != null) talker.pause(false);
+        if (ready) {
+            tell("onHeard(" + texts + ")");
+        } else {
+            unheard = texts;
+            message.setText("Ansluter till datorn…");
+        }
     }
 
     // ---------- files ----------
@@ -463,6 +593,11 @@ public class MainActivity extends Activity {
             else listenInWindow();
             return;
         }
+        if (request == TALK) {
+            if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) startTalking();
+            else tell("onTalk(false, 'Fjärrstyr får inte använda mikrofonen. Tillåt det i mobilens inställningar för appen.')");
+            return;
+        }
         String url = waitingDownload;
         waitingDownload = null;
         if (request == STORAGE && url != null && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
@@ -481,10 +616,17 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         web.onResume();
+        if (listenSoon) listenNow();
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        wasOpenedToListen(intent);
     }
 
     @Override protected void onStop() {
         super.onStop();
+        stopTalking();  // the same for the PC's microphone
         if (recognizer != null) {  // never listen when the app isn't on the screen
             heard("[]");
             web.onPause();
@@ -493,6 +635,8 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         stopRecognizer();
+        stopTalking();
+        talker = null;
         handler.removeCallbacks(timeout);
         web.destroy();
         super.onDestroy();

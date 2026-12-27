@@ -163,12 +163,17 @@ def is_locked():
     return False
 
 
-def record_sound(rate, frames):
-    """Yields what the speakers play, as 16-bit stereo. Follows changes of the default speaker.
-
-    Always call this from the same thread: importing soundcard sets up COM for that thread."""
-    import numpy
+def _soundcard():
+    """Importing soundcard sets up COM for the thread that does it. Every other one needs it too."""
     import soundcard
+    ctypes.windll.ole32.CoInitializeEx(None, 0)
+    return soundcard
+
+
+def record_sound(rate, frames):
+    """Yields what the speakers play, as 16-bit stereo. Follows changes of the default speaker."""
+    import numpy
+    soundcard = _soundcard()
     while True:
         speaker = soundcard.default_speaker()
         loopback = soundcard.get_microphone(speaker.id, include_loopback=True)
@@ -181,6 +186,99 @@ def record_sound(rate, frames):
                     check = time.monotonic() + 2
                     if soundcard.default_speaker().id != speaker.id:
                         break
+
+
+CABLE = "VB-Audio Virtual Cable"
+
+
+def cable():
+    """The two ends of VB-CABLE, and whether the PC's own sound goes there. None if it isn't installed."""
+    soundcard = _soundcard()
+
+    def end(devices, name):
+        found = [d for d in devices if CABLE in d.name]
+        return next((d.id for d in found if d.name.startswith(name)), found[0].id if found else None)
+    speaker, mic = end(soundcard.all_speakers(), "CABLE Input"), end(soundcard.all_microphones(), "CABLE Output")
+    if not speaker or not mic:
+        return None
+    try:
+        loud = CABLE in soundcard.default_speaker().name
+    except RuntimeError:  # there is no speaker
+        loud = False
+    return {"speaker": speaker, "mic": mic, "loud": loud}
+
+
+def play_voice(speaker, rate, next_piece, started):
+    """Plays 16-bit mono pieces on that speaker until next_piece() returns None."""
+    import numpy
+    with _soundcard().get_speaker(speaker).player(rate, channels=2, blocksize=rate // 10) as player:
+        started()
+        while (piece := next_piece()) is not None:
+            player.play(numpy.frombuffer(piece, "<i2").astype("float32") / 32768)
+
+
+class Com:
+    """A COM object whose methods are called by their number in its table."""
+
+    def __init__(self, kind, interface):
+        self.at = ctypes.c_void_p()
+        ole32 = ctypes.OleDLL("ole32")
+        ids = [(ctypes.c_byte * 16)() for _ in range(2)]
+        for text, into in zip((kind, interface), ids):
+            ole32.CLSIDFromString(ctypes.c_wchar_p(text), into)
+        ole32.CoCreateInstance(ids[0], None, 23, ids[1], ctypes.byref(self.at))
+
+    def call(self, number, *args):
+        """Raises OSError if it fails."""
+        call_com(self.at, number, *args)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        release_com(self.at)
+
+
+def call_com(at, number, *args):
+    table = ctypes.cast(at, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+    ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, *(type(a) for a in args))(table[number])(at, *args)
+
+
+def release_com(at):
+    table = ctypes.cast(at, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+    ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(table[2])(at)
+
+
+def default_mics():
+    """The id of the default microphone for each of Windows' three uses, None where there is none."""
+    _soundcard()
+    found = []
+    with Com("{BCDE0395-E52F-467C-8E3D-C4579291692E}", "{A95664D2-9614-4F35-A746-DE8DB63617E6}") as devices:
+        for use in range(3):
+            device, name = ctypes.c_void_p(), ctypes.c_void_p()
+            try:
+                devices.call(4, ctypes.c_int(1), ctypes.c_int(use), ctypes.pointer(device))
+            except OSError:
+                found.append(None)
+                continue
+            try:
+                call_com(device, 5, ctypes.pointer(name))
+                found.append(ctypes.wstring_at(name.value))
+                ctypes.windll.ole32.CoTaskMemFree(name)
+            finally:
+                release_com(device)
+    return found
+
+
+def set_default_mics(ids):
+    """One id for each of the three uses, None to leave it as it is. Raises OSError.
+
+    Windows has no official way to do this. This one is what other programs that switch sound devices use."""
+    _soundcard()
+    with Com("{870AF99C-171D-4F9E-AF0D-E63DF40C2BC9}", "{F8679F50-850A-41CF-9C72-430F290290C8}") as settings:
+        for use, name in enumerate(ids):
+            if name:
+                settings.call(13, ctypes.c_wchar_p(name), ctypes.c_int(use))
 
 
 def lock():

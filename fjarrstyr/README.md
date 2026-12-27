@@ -38,10 +38,12 @@ Testa sedan med wifi avstängt i mobilen, så vet du att det fungerar hemifrån.
 - **Hackar det bara i spel?** Då använder spelet nästan hela grafikkortet. Ställ in spelet på *Fönster utan ram* (Borderless) i stället för helskärm, och begränsa spelets bilder per sekund (FPS limit) till 60. *Just nu* under *Mer* visar hur många bilder datorn själv ser och hur många den skickar.
 - **Ljud:** tryck på *Ljud* ovanför bilden för att höra datorn i mobilen. Det är av från början och drar ungefär 175 MB i timmen, men inget när det är tyst. Ljudet hålls tillbaka lika mycket som bilden är försenad, så att de stämmer överens. Båda fördröjningarna står under *Mer*. Knapparna under *Knappar → Ljud på datorn* ändrar volymen på datorn.
 - **Röst:** tryck på *Röst* ovanför bilden och säg vad datorn ska göra. När du tystnar gör den det. Till exempel "öppna YouTube", "sök efter pizza", "volym 50", "pausa", "byt skärm", "skriv hej och tryck enter" eller "ring Anna på Discord". Svenska och engelska fungerar. Avstängning, omstart, viloläge och låsning frågar alltid först. Mobilens egen röstigenkänning gör om talet till text, oftast hos Google. Appen behöver vara version 4.0 eller senare (`100.x.y.z:8765/app`) och frågar en gång om den får använda mikrofonen. Den lyssnar bara efter att du tryckt på *Röst*.
+- **Röst från hemskärmen:** tryck på *Lägg Röst på hemskärmen* under *Mer*. Knappen öppnar Fjärrstyr och lyssnar direkt, medan appen ansluter. Kräver version 5.0 av mobilappen.
+- **Prata genom mobilen:** tryck på mikrofonen ovanför bilden, så hörs du genom mobilen i till exempel Discord. Slå på den innan du ringer, för Discord byter inte alltid mikrofon mitt i ett samtal. Använd helst hörlurar, annars kan den du pratar med höra sig själv. Mikrofonen stängs av när du lämnar appen. Datorn behöver gratisprogrammet [VB-CABLE](https://vb-audio.com/Cable/), en låtsaskabel som Discord ser som en mikrofon. Hur du installerar det står under *Mer*. Medan du pratar är *CABLE Output* standardmikrofon i Windows, sedan ställs din vanliga tillbaka. Kräver version 5.0 av mobilappen.
 - **Egna fraser:** under *Mer* väljer du vad du vill säga och vad som då ska hända, med ett kommando per rad. De sparas bara på datorn, i `%LOCALAPPDATA%\Fjarrstyr\fraser.json`.
 - **Ringa på Discord:** datorn öppnar Discord, söker upp personen, kontrollerar att rätt chatt är öppen och trycker på Discords kortkommando för samtal (Ctrl+'). Skriv namnet så som det visas i Discord. Samtalet går genom datorns mikrofon och högtalare.
 - **Filer:** i fliken *Filer* skickar du filer från mobilen till *Hämtade filer* på datorn, och hämtar filer från Skrivbord, Dokument, Bilder och de andra egna mapparna. Låt appen vara öppen medan du skickar. Android-appen behöver vara version 2.0 eller senare: öppna `100.x.y.z:8765/app` (datorns adress) i Chrome i mobilen och installera filen ovanpå den gamla.
-- **Flera skärmar:** tryck på *Byt skärm* uppe till vänster. Musen följer med till den nya skärmen.
+- **Flera skärmar:** tryck på *Skärm* uppe till vänster. Musen följer med till den nya skärmen.
 
 ## Uppdatera
 
@@ -78,7 +80,7 @@ Efter första starten finns `config.json` i mappen. Öppna den i Anteckningar oc
 
 ## För utvecklare
 
-`server.py` är webbservern, `auth.py` sköter kopplingen, `windows.py` allt som rör Windows, `sound.py` ljudet, `share.py` och `web/share.js` sköter videosamtalet, `video.py` den enklare bilden, `files.py` filerna, `voice.py` röstkommandona, `discord.py` samtalen, `update.py` uppdateringarna (höj siffran i `version.json` för att erbjuda en ny version) och `web/` är mobilappen (`web/tinyh264.js` är [tinyh264](https://github.com/udevbe/tinyh264), Apache 2.0). `android/` är Android-appen, som visar `web/` från datorn. Den byggs med `android/build.sh`.
+`server.py` är webbservern, `auth.py` sköter kopplingen, `windows.py` allt som rör Windows, `sound.py` ljudet, `mic.py` mobilens mikrofon, `share.py` och `web/share.js` sköter videosamtalet, `video.py` den enklare bilden, `files.py` filerna, `voice.py` röstkommandona, `discord.py` samtalen, `update.py` uppdateringarna (höj siffran i `version.json` för att erbjuda en ny version) och `web/` är mobilappen (`web/tinyh264.js` är [tinyh264](https://github.com/udevbe/tinyh264), Apache 2.0). `android/` är Android-appen, som visar `web/` från datorn. Den byggs med `android/build.sh`.
 
     pip install -r requirements.txt pytest pytest-aiohttp
     pytest -o asyncio_mode=auto tests

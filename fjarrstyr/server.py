@@ -25,6 +25,7 @@ import discord
 import video
 from auth import Auth
 from files import Files
+from mic import Mic, Pieces
 from share import Shares, candidate_for, without_candidates
 from sound import Sound, clock
 from update import RESTART, Updater, installed
@@ -49,6 +50,8 @@ MAX_DELAY = 0.25  # the same for video: pause when a frame has been on its way t
 MIN_RATE = 0.25  # share of the video bit rate to go down to on a slow network
 SETTLE_FRAMES = 5  # video frames after the last change, for a sharp still picture
 MAX_TEXT = 5000
+MIC_SILENCE = 5  # seconds without anything from the phone's microphone until we give up
+CABLE_PAGE = "https://vb-audio.com/Cable/"
 APPS_AGE = 600  # seconds to remember which programs the PC has
 STICK_SPEED = 0.8  # screen widths per second with the joystick at its edge
 STICK_SCROLL = 2400  # wheel units per second, one notch is 120
@@ -76,6 +79,7 @@ UPDATER = web.AppKey("updater", Updater)
 VOICE = web.AppKey("voice", Voice)
 APPS = web.AppKey("apps", dict)
 SHARES = web.AppKey("shares", Shares)
+MIC = web.AppKey("mic", Mic)
 TAILSCALE_IP = web.AppKey("tailscale_ip", list)
 
 
@@ -219,6 +223,40 @@ async def sound(request):
         sender.cancel()
         await asyncio.gather(sender, return_exceptions=True)
     return ws
+
+
+async def mic(request):
+    """The phone's microphone: one long upload of 16-bit mono sound, see mic.py."""
+    app, loop, pieces = request.app, asyncio.get_running_loop(), Pieces()
+
+    def started(note):
+        loop.call_soon_threadsafe(tell_all, app, {"t": "mic", "state": "live", "note": note})
+
+    async def receive():
+        check = time.monotonic() + 5
+        while not pieces.closed and (data := await asyncio.wait_for(request.content.readany(), MIC_SILENCE)):
+            pieces.put(data)
+            if time.monotonic() > check:
+                check = time.monotonic() + 5
+                if not paired(request):
+                    break
+
+    # A thread of its own: it lasts as long as someone talks.
+    thread = ThreadPoolExecutor(1)
+    playing = loop.run_in_executor(thread, app[MIC].talk, pieces, started)
+    receiving = asyncio.create_task(receive())
+    try:
+        await asyncio.wait([playing, receiving], return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        pieces.close()
+        receiving.cancel()
+        thread.shutdown(wait=False)
+    results = await asyncio.gather(playing, receiving, return_exceptions=True)
+    if isinstance(results[0], Exception):
+        print("Kunde inte spela upp mobilens mikrofon:", repr(results[0]), flush=True)
+        tell_all(app, {"t": "mic", "state": "failed",
+                       "note": "Mobilens mikrofon gick inte att koppla på. Orsaken står i fönstret på datorn."})
+    return web.json_response({})
 
 
 def addresses(request):
@@ -446,6 +484,11 @@ class Session:
         elif t == "update":
             updater = self.app[UPDATER]
             self.job(updater.install() if m["install"] else updater.look(True))
+        elif t == "mic":  # the phone asks before it turns its microphone on
+            if m.get("get"):
+                await asyncio.to_thread(self.pc.launch, CABLE_PAGE)
+            else:
+                self.job(self.check_mic())
         elif t == "listen":  # the phone listens now, so the names will soon be needed
             self.job(self.apps())
         elif t == "say":
@@ -485,6 +528,17 @@ class Session:
         self.app[JOBS].add(job := asyncio.create_task(work))
         job.add_done_callback(self.app[JOBS].discard)
         return job
+
+    async def check_mic(self):
+        try:
+            problem = await asyncio.get_running_loop().run_in_executor(self.app[MIC].checker, self.app[MIC].problem)
+        except (OSError, RuntimeError) as e:
+            print("Kan inte läsa av ljudenheterna:", repr(e), flush=True)
+            problem = "Datorn kunde inte läsa av sina ljudenheter. Orsaken står i fönstret på datorn."
+        try:
+            await self.ws.send_json({"t": "mic", "state": "failed" if problem else "ready", "note": problem})
+        except ConnectionError:
+            pass
 
     # ---------- voice commands ----------
 
@@ -756,6 +810,7 @@ def make_app(auth, pc, config, hosts=(), data=None):
     app[UPDATER] = Updater(data or Path(tempfile.gettempdir()), lambda state: tell_all(app, state))
     app[VOICE] = Voice(Phrases((data or Path(tempfile.gettempdir())) / "fraser.json"), config["program"])
     app[APPS] = {}
+    app[MIC] = Mic(pc, (data or Path(tempfile.gettempdir())) / "mikrofon.json")
     files = Files(pc.folders)
     app.on_response_prepare.append(add_headers)
     app.router.add_get("/", index)
@@ -765,6 +820,7 @@ def make_app(auth, pc, config, hosts=(), data=None):
     app.router.add_get("/api/files", for_paired(files.list))
     app.router.add_get("/api/file", for_paired(files.get))
     app.router.add_post("/api/upload", for_paired(files.receive, change=True))
+    app.router.add_post("/mic", for_paired(mic, change=True))
     app.router.add_get("/ws", websocket)
     app.router.add_get("/sound", sound)
     app.router.add_get("/share", share)
@@ -871,6 +927,7 @@ async def serve(pc, config, devices):
         await runner.cleanup()
         sys.exit("  Programmet verkar redan vara igång (porten är upptagen).")
     pc.keep_awake()
+    await asyncio.get_running_loop().run_in_executor(app[MIC].checker, app[MIC].restore)  # in case we were stopped while the phone was talking
     print("\n  FJÄRRSTYR är igång. Låt fönstret vara öppet, minimera det gärna.\n")
     show_code(auth.code)
     updater = app[UPDATER]
